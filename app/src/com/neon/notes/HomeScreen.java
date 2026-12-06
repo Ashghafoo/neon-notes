@@ -831,13 +831,27 @@ final class HomeScreen extends FrameLayout implements Store.Listener {
             this.home = home; this.note = n;
             slop = ViewConfiguration.get(c).getScaledTouchSlop();
             bg = new View(c) {
+                private final Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
                 @Override protected void onDraw(Canvas cv) {
-                    Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-                    float prog = Fx.clamp(-dx / (getWidth() * 0.35f), 0f, 1f);
-                    p.setColor(Fx.alpha(SwipeFrame.this.home.pal.danger, 0.25f + 0.65f * prog));
-                    float r = Fx.dp(28);
-                    cv.drawRoundRect(0, 0, getWidth(), getHeight(), r, r, p);
-                    Icons.draw(cv, Icons.TRASH, getWidth() - Fx.dp(44), getHeight() / 2f, Fx.dp(26 + 6 * prog), 0xFFFFFFFF, 0xFFFFFFFF, false);
+                    boolean dark = SwipeFrame.this.home.pal.dark;
+                    float w = getWidth(), h = getHeight();
+                    // the card slides left; the Delete tile fills the space it uncovers, with a small gap (as in neon Clock)
+                    float left = w + dx + Fx.dp(8);
+                    float tw = w - left;
+                    if (tw < Fx.dp(6)) return;
+                    float armed = Fx.smooth(-dx / w, 0.30f, 0.38f);
+                    tp.setStyle(Paint.Style.FILL);
+                    tp.setColor(Fx.mix(dark ? 0xFF33120F : 0xFFF1C9C6, dark ? 0xFFB3261E : 0xFFC62828, armed));
+                    float r = Math.min(Fx.dp(28), Math.min(tw, h) / 2f);
+                    cv.drawRoundRect(left, 0, w, h, r, r, tp);
+                    float fade = Fx.clamp((tw - Fx.dp(48)) / Fx.dp(40), 0f, 1f);
+                    if (fade > 0f) {
+                        tp.setColor(Fx.alpha(Fx.mix(dark ? 0xFFFFFFFF : 0xFF7A1C16, 0xFFFFFFFF, armed), fade));
+                        tp.setTypeface(Fx.semibold);
+                        tp.setTextSize(Fx.dp(17f));
+                        tp.setTextAlign(Paint.Align.CENTER);
+                        cv.drawText("Delete", left + tw / 2f, h / 2f + Fx.dp(6f), tp);
+                    }
                 }
             };
             bg.setAlpha(0f);

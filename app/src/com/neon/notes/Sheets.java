@@ -43,7 +43,7 @@ final class Sheets {
             card.setBackground(bg);
             card.setClickable(true);
             card.setPadding(Fx.dpi(20), Fx.dpi(18), Fx.dpi(20), Fx.dpi(20));
-            int maxW = wide || center ? Fx.dpi(460) : ViewGroup.LayoutParams.MATCH_PARENT;
+            int maxW = wide || center ? Math.min(Fx.dpi(460), c.getResources().getDisplayMetrics().widthPixels - Fx.dpi(32)) : ViewGroup.LayoutParams.MATCH_PARENT;
             FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(maxW, ViewGroup.LayoutParams.WRAP_CONTENT, wide || center ? Gravity.CENTER : Gravity.BOTTOM);
             if (wide || center) { lp.leftMargin = lp.rightMargin = Fx.dpi(16); }
             ScrollView sv = new ScrollView(c);

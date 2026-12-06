@@ -399,9 +399,10 @@ final class EditorPanels {
                 @Override protected void onDraw(Canvas cv) {
                     Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
                     p.setColor(shown);
-                    cv.drawCircle(getWidth() / 2f, getHeight() / 2f, getWidth() / 2f - Fx.dp(6), p);
+                    float cr = Math.min(getWidth(), getHeight()) / 2f - Fx.dp(6);
+                    cv.drawCircle(getWidth() / 2f, getHeight() / 2f, cr, p);
                     p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(Fx.dp(1)); p.setColor(ed.pal.divider);
-                    cv.drawCircle(getWidth() / 2f, getHeight() / 2f, getWidth() / 2f - Fx.dp(6), p);
+                    cv.drawCircle(getWidth() / 2f, getHeight() / 2f, cr, p);
                 }
             };
             v.setContentDescription(col == 0 ? "Default colour" : "Colour");
