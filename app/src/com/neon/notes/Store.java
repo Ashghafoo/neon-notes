@@ -80,6 +80,14 @@ final class Store {
 
     List<Model.Note> all() { return notes; }
 
+    /** "Unnamed note", then "Unnamed note 2", "Unnamed note 3" ... first name no other note uses. */
+    String nextUnnamed(Model.Note self) {
+        java.util.Set<String> used = new java.util.HashSet<>();
+        for (Model.Note n : notes) if (n != self && n.name != null) used.add(n.name.trim());
+        if (!used.contains("Unnamed note")) return "Unnamed note";
+        for (int i = 2; ; i++) if (!used.contains("Unnamed note " + i)) return "Unnamed note " + i;
+    }
+
     /** Notes for a list. favourites first, then newest. */
     List<Model.Note> list(boolean trashed, Boolean locked, String category) {
         List<Model.Note> out = new ArrayList<>();

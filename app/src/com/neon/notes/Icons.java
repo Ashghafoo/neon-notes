@@ -50,7 +50,7 @@ final class Icons {
         D[ERASER] = "M7.5 19.5 L3.8 15.8 Q3.2 15 3.9 14.2 L13 5 Q14 4 15 5 L19.2 9.2 Q20.2 10.2 19.2 11.2 L10.8 19.5 Z|M10 19.5 H20.5|M8 10 L14.5 16.5";
         D[SEARCH] = "o10.5 10.5 6|M15 15 L20 20";
         D[FONT] = "M2.5 19 L7.5 6 L12.5 19 M4.3 14.5 H10.7|M15.5 19 V9.5 Q15.5 5.5 19.5 5.5 M12.8 10.5 H19";
-        D[COMPOSE] = "R3.5 6.5 13.5 13.5 3.5|w1.9 M11.5 12.5 L19 5";
+        D[COMPOSE] = "R3 7 14 14 3.5";
         D[TRASH] = "M5 7 H19 M9 7 V4.5 H15 V7 M7 7 L8 20 H16 L17 7 M10.5 11 V16 M13.5 11 V16";
         D[RESTORE] = "M4.5 9 V4.5 M4.5 9 H9 M4.8 9 C6.5 5.5 10 4 13.5 5 C18 6.3 20.5 11 18.7 15 C17 19 12 20.5 8.5 18.5";
         D[SETTINGS] = "o12 12 3|o12 12 7|M12 2.8 V5 M12 19 V21.2 M2.8 12 H5 M19 12 H21.2 M5.5 5.5 L7 7 M17 17 L18.5 18.5 M5.5 18.5 L7 17 M17 7 L18.5 5.5";
@@ -127,6 +127,7 @@ final class Icons {
         float s = size / 24f;
         c.scale(s, s);
         p.setShader(new LinearGradient(0, 0, 24, 24, hi, lo, Shader.TileMode.CLAMP));
+        if (id == COMPOSE) { drawCompose(c, p, hi, lo); c.restore(); return; }
         if (id == SEARCH) { drawGlassSearch(c, p, hi, lo); c.restore(); return; }
         if (id == BOLD || id == ITALIC || id == UNDERLINE || id == STRIKE) {
             p.setTypeface(id == ITALIC ? android.graphics.Typeface.create(Fx.semibold, android.graphics.Typeface.ITALIC) : Fx.semibold);
@@ -179,5 +180,28 @@ final class Icons {
         c.drawPath(searchBody, p);
         p.setShader(new LinearGradient(2, 2, 22, 22, new int[]{(hi & 0xFFFFFF) | 0xFF000000, (hi & 0xFFFFFF), (hi & 0xFFFFFF) | 0xB0000000}, new float[]{0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
         c.drawPath(searchRim, p);
+    }
+
+    /** Compose icon like the prototype: a filled glass square with a pen crossing its top-right corner. */
+    private static void drawCompose(Canvas c, Paint p, int hi, int lo) {
+        int layer = c.saveLayer(0, 0, 24, 24, null);
+        p.setStyle(Paint.Style.FILL);
+        p.setShader(new LinearGradient(3, 4, 19, 21, hi, lo, Shader.TileMode.CLAMP));
+        c.drawRoundRect(new RectF(2.5f, 6.5f, 17.5f, 21.5f), 3.6f, 3.6f, p);
+        // knock the pen out of the square first so it reads as a separate piece
+        p.setShader(null);
+        p.setStrokeCap(Paint.Cap.ROUND);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(6.2f);
+        p.setXfermode(new android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.CLEAR));
+        c.drawLine(11.2f, 13.2f, 18.6f, 5.8f, p);
+        p.setXfermode(null);
+        p.setShader(new LinearGradient(10, 14, 20, 4, hi, hi, Shader.TileMode.CLAMP));
+        p.setStrokeWidth(3.6f);
+        c.drawLine(11.2f, 13.2f, 18.4f, 6.0f, p);
+        p.setStrokeWidth(0f);
+        p.setStyle(Paint.Style.FILL);
+        c.drawCircle(19.4f, 5f, 1.3f, p);
+        c.restoreToCount(layer);
     }
 }

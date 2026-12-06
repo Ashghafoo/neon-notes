@@ -84,7 +84,7 @@ final class Widgets {
             frost.draw(c, this, source, r, radius, pal.bg);
             p.setStyle(Paint.Style.FILL);
             p.setShader(null);
-            p.setColor(pal.dark ? 0x55202226 : 0x77FFFFFF);
+            p.setColor(pal.dark ? 0x99383A3C : 0x99FFFFFF);
             c.drawRoundRect(r, radius, radius, p);
             p.setShader(new LinearGradient(0, r.top, 0, r.bottom, pal.dark ? 0x26FFFFFF : 0x66FFFFFF, 0x00000000, Shader.TileMode.CLAMP));
             c.drawRoundRect(r, radius, radius, p);
@@ -171,7 +171,7 @@ final class Widgets {
                 if (frost != null && !active) frost.draw(c, this, frostSrc, rect, r, pal.bg);
                 p.setStyle(Paint.Style.FILL);
                 p.setShader(null);
-                p.setColor(active ? pal.accentContainer : (frost != null ? (pal.dark ? 0x55202226 : 0x77FFFFFF) : pal.glass));
+                p.setColor(active ? pal.accentContainer : (frost != null ? (pal.dark ? 0x99383A3C : 0x99FFFFFF) : pal.glass));
                 c.drawRoundRect(rect, r, r, p);
                 if (!flat) {
                     p.setShader(new LinearGradient(0, rect.top, 0, rect.bottom, pal.dark ? 0x22FFFFFF : 0x55FFFFFF, 0x00000000, Shader.TileMode.CLAMP));
@@ -217,7 +217,7 @@ final class Widgets {
             logo = b;
             setClickable(true);
             setContentDescription("EliteAI");
-            setElevation(Fx.dp(6));
+            setElevation(0);
         }
 
         @Override public boolean onTouchEvent(MotionEvent e) {
@@ -247,39 +247,17 @@ final class Widgets {
         }
 
         @Override protected void onDraw(Canvas c) {
-            float w = getWidth(), h = getHeight(), r = Math.min(w, h) / 2f - Fx.dp(1.5f);
+            if (logo == null) return;
+            float w = getWidth(), h = getHeight(), sc = 1f - 0.12f * press;
+            float pad = Fx.dp(3);
             c.save();
-            float sc = 1f - 0.1f * press;
             c.scale(sc, sc, w / 2, h / 2);
+            // the emblem sits directly on the bar: no disc, no rim
             p.setStyle(Paint.Style.FILL);
-            p.setColor(0xFF000000);
-            c.drawCircle(w / 2, h / 2, r, p);
-            if (logo != null) {
-                Path clip = new Path();
-                clip.addCircle(w / 2, h / 2, r - Fx.dp(1), Path.Direction.CW);
-                c.save();
-                c.clipPath(clip);
-                c.drawBitmap(logo, null, new RectF(w / 2 - r, h / 2 - r, w / 2 + r, h / 2 + r), p);
-                c.restore();
-            }
-            if (sheen > 0f && sheen < 1f) {
-                // one soft light band glides across the logo
-                float x = -w * 0.4f + sheen * w * 1.8f;
-                Path clip2 = new Path();
-                clip2.addCircle(w / 2, h / 2, r - Fx.dp(1), Path.Direction.CW);
-                c.save();
-                c.clipPath(clip2);
-                p.setStyle(Paint.Style.FILL);
-                p.setShader(new LinearGradient(x - w * 0.3f, 0, x + w * 0.3f, h * 0.4f, new int[]{0x00FFFFFF, 0x55FFFFFF, 0x00FFFFFF}, null, Shader.TileMode.CLAMP));
-                c.drawRect(0, 0, w, h, p);
-                p.setShader(null);
-                c.restore();
-            }
-            p.setShader(new LinearGradient(0, 0, w, h, 0x99FFFFFF, 0x11FFFFFF, Shader.TileMode.CLAMP));
-            p.setStyle(Paint.Style.STROKE);
-            p.setStrokeWidth(Fx.dp(1.3f));
-            c.drawCircle(w / 2, h / 2, r, p);
             p.setShader(null);
+            p.setColorFilter(pal.dark ? null : new android.graphics.ColorMatrixColorFilter(new float[]{0.45f, 0, 0, 0, 0, 0, 0.45f, 0, 0, 0, 0, 0, 0.45f, 0, 0, 0, 0, 0, 1, 0}));
+            c.drawBitmap(logo, null, new RectF(pad, pad, w - pad, h - pad), p);
+            p.setColorFilter(null);
             c.restore();
         }
     }

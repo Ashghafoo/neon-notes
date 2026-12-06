@@ -137,6 +137,8 @@ public final class Model {
         public long modified = created;
         public long trashedAt = 0;
         public boolean favorite;
+        /** User-chosen title; empty means "derive from the text" (legacy) until the editor assigns Unnamed note. */
+        public String name = "";
         public boolean locked; // biometric-protected
         public int bgStyle = BG_LINED;
         public int bgColor = 0;           // 0 = automatic (follows theme)
@@ -153,6 +155,7 @@ public final class Model {
         }
 
         public String title() {
+            if (name != null && !name.trim().isEmpty()) return name.trim();
             for (Page p : pages) {
                 for (String line : p.text.split("\n")) {
                     String t = line.replace("​", "").trim();
@@ -183,7 +186,7 @@ public final class Model {
             m.put("v", FORMAT_VERSION);
             m.put("id", id); m.put("category", category);
             m.put("created", (double) created); m.put("modified", (double) modified); m.put("trashedAt", (double) trashedAt);
-            m.put("favorite", favorite); m.put("locked", locked);
+            m.put("name", name); m.put("favorite", favorite); m.put("locked", locked);
             m.put("bgStyle", bgStyle); m.put("bgColor", (double) bgColor); m.put("adjustDark", adjustDark);
             m.put("vertical", vertical); m.put("notebookLook", notebookLook);
             List<Object> ps = new ArrayList<>();
@@ -205,6 +208,7 @@ public final class Model {
             n.modified = Json.lng(m, "modified", n.created);
             n.trashedAt = Json.lng(m, "trashedAt", 0);
             n.favorite = Json.bool(m, "favorite", false);
+            n.name = Json.str(m, "name", "");
             n.locked = Json.bool(m, "locked", false);
             n.bgStyle = Json.integer(m, "bgStyle", BG_LINED);
             n.bgColor = (int) Json.lng(m, "bgColor", 0);

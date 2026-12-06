@@ -28,6 +28,9 @@ final class EditorPanels {
         s.row(Icons.STYLE, "Note background style", null, new Runnable() { @Override public void run() { backgroundStyle(ed); } }, false);
         s.row(Icons.PAGE_SETTINGS, "Page settings", null, new Runnable() { @Override public void run() { pageSettings(ed); } }, false);
         s.row(Icons.FULLSCREEN, "Full screen", null, new Runnable() { @Override public void run() { ed.setFullscreen(true); } }, false);
+        s.row(Icons.STAR, ed.note.favorite ? "Remove from favourites" : "Add to favourites", null, new Runnable() { @Override public void run() { ed.toggleFavorite(); } }, false);
+        s.row(ed.currentPageLocked() ? Icons.UNLOCK : Icons.LOCK, ed.currentPageLocked() ? "Unlock page" : "Lock page", null, new Runnable() { @Override public void run() { ed.toggleLock(); } }, false);
+        s.row(Icons.SAVE, "Save as", ".neon, Word, PDF or text", new Runnable() { @Override public void run() { saveAs(ed); } }, false);
         s.show();
     }
 

@@ -7,6 +7,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
+import android.view.KeyEvent;
 import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -55,7 +56,8 @@ final class EditorScreen extends FrameLayout implements DrawingView.Host, Editor
     final ScrollView vs;
     private SnapHScroll hs;
     private final LinearLayout pagesBox;
-    private final LinearLayout topBar, strip;
+    private final LinearLayout topBar;
+    private final EditText titleField;
     private final FrameLayout cmdBar;
     private final PenPanel penPanel;
     private final Widgets.EliteButton elite;
@@ -96,7 +98,21 @@ final class EditorScreen extends FrameLayout implements DrawingView.Host, Editor
         addPage = new Widgets.GlassButton(c, pal, Icons.ADD_PAGE, 48).desc("Add page");
         menu = new Widgets.GlassButton(c, pal, Icons.MENU, 48).desc("Menu");
         topBar.addView(back);
-        topBar.addView(Widgets.flexSpace(c));
+        titleField = new EditText(c);
+        titleField.setBackground(null);
+        titleField.setHint("Title");
+        titleField.setHintTextColor(Fx.alpha(pal.text, 0.38f));
+        titleField.setTextColor(pal.text);
+        titleField.setTypeface(Fx.semibold);
+        titleField.setTextSize(19);
+        titleField.setSingleLine(true);
+        titleField.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        titleField.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+        titleField.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        titleField.setPadding(Fx.dpi(10), 0, Fx.dpi(8), 0);
+        titleField.setText(note.name == null ? "" : note.name);
+        LinearLayout.LayoutParams tfl = new LinearLayout.LayoutParams(0, Fx.dpi(48), 1f);
+        topBar.addView(titleField, tfl);
         topBar.addView(book);
         topBar.addView(gap(c, 10));
         topBar.addView(addPage);
@@ -104,19 +120,10 @@ final class EditorScreen extends FrameLayout implements DrawingView.Host, Editor
         topBar.addView(menu);
         addView(topBar, new LayoutParams(-1, -2, Gravity.TOP));
 
-        // three page actions
-        strip = new LinearLayout(c);
-        strip.setOrientation(LinearLayout.HORIZONTAL);
-        strip.setGravity(Gravity.CENTER);
+        // favourite / lock / save-as now live in the menu; the buttons only carry state
         fav = new Widgets.GlassButton(c, pal, Icons.STAR, 46).desc("Favourite");
         lock = new Widgets.GlassButton(c, pal, Icons.LOCK, 46).desc("Lock page");
         save = new Widgets.GlassButton(c, pal, Icons.SAVE, 46).desc("Save as");
-        strip.addView(fav);
-        strip.addView(gap(c, 36));
-        strip.addView(lock);
-        strip.addView(gap(c, 36));
-        strip.addView(save);
-        addView(strip, new LayoutParams(-1, -2, Gravity.TOP));
 
         // search bar
         searchBar = buildSearchBar(c);
@@ -132,8 +139,7 @@ final class EditorScreen extends FrameLayout implements DrawingView.Host, Editor
         pageIndicator.setBackground(Widgets.round(Fx.alpha(pal.sheet, 0.9f), 14));
         addView(pageIndicator, new LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.START));
 
-        elite = new Widgets.EliteButton(c, pal, 52);
-        addView(elite, new LayoutParams(Fx.dpi(52), Fx.dpi(52), Gravity.BOTTOM | Gravity.END));
+        elite = new Widgets.EliteButton(c, pal, 44);
 
         // command bar
         cmdBar = new FrameLayout(c);
@@ -156,7 +162,11 @@ final class EditorScreen extends FrameLayout implements DrawingView.Host, Editor
         penBtn = new Widgets.GlassButton(c, pal, Icons.PEN, 46).desc("Pen and drawing tools");
         FrameLayout.LayoutParams csl = new FrameLayout.LayoutParams(-1, -1);
         csl.rightMargin = Fx.dpi(56);
+        csl.leftMargin = Fx.dpi(50);
         cmdBar.addView(cs, csl);
+        FrameLayout.LayoutParams ell = new FrameLayout.LayoutParams(Fx.dpi(44), Fx.dpi(44), Gravity.START | Gravity.CENTER_VERTICAL);
+        ell.leftMargin = Fx.dpi(6);
+        cmdBar.addView(elite, ell);
         FrameLayout.LayoutParams pl = new FrameLayout.LayoutParams(Fx.dpi(46), Fx.dpi(46), Gravity.END | Gravity.CENTER_VERTICAL);
         pl.rightMargin = Fx.dpi(5);
         cmdBar.addView(penBtn, pl);
@@ -184,6 +194,18 @@ final class EditorScreen extends FrameLayout implements DrawingView.Host, Editor
         body = new FrameLayout(c);
         for (View v : kids) body.addView(v, v.getLayoutParams());
         addView(body, new LayoutParams(-1, -1));
+        // keep the title field from grabbing focus (and the keyboard) when a note opens
+        body.setFocusable(true);
+        body.setFocusableInTouchMode(true);
+        body.requestFocus();
+        titleField.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c2) { }
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c2) { }
+            @Override public void afterTextChanged(Editable s) { note.name = s.toString(); changed(); }
+        });
+        titleField.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+            @Override public boolean onEditorAction(TextView v, int actionId, KeyEvent ev) { titleField.clearFocus(); body.requestFocus(); Compat.hideKeyboard(titleField); return true; }
+        });
     }
 
     private FrameLayout body;
@@ -244,10 +266,6 @@ final class EditorScreen extends FrameLayout implements DrawingView.Host, Editor
         insetL = l; insetT = t; insetR = r; insetB = b;
         int side = Fx.dpi(12);
         topBar.setPadding(l + side, t + Fx.dpi(8), r + side, 0);
-        FrameLayout.LayoutParams sp = (LayoutParams) strip.getLayoutParams();
-        sp.topMargin = t + Fx.dpi(8 + 48 + 8);
-        strip.setPadding(l, 0, r, 0);
-        strip.setLayoutParams(sp);
         FrameLayout.LayoutParams sb = (LayoutParams) searchBar.getLayoutParams();
         sb.topMargin = t + Fx.dpi(8);
         sb.leftMargin = l + side; sb.rightMargin = r + side;
@@ -264,18 +282,20 @@ final class EditorScreen extends FrameLayout implements DrawingView.Host, Editor
         pp.width = cw; pp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
         pp.bottomMargin = b + Fx.dpi(12 + 56 + 10);
         penPanel.setLayoutParams(pp);
-        FrameLayout.LayoutParams el = (LayoutParams) elite.getLayoutParams();
-        el.rightMargin = r + side; el.bottomMargin = b + Fx.dpi(12 + 56 + 14);
-        elite.setLayoutParams(el);
         FrameLayout.LayoutParams pi = (LayoutParams) pageIndicator.getLayoutParams();
         pi.leftMargin = l + side; pi.bottomMargin = b + Fx.dpi(12 + 56 + 14 + 8);
         pageIndicator.setLayoutParams(pi);
-        vs.setPadding(l, fullscreen ? t + Fx.dpi(8) : t + Fx.dpi(8 + 48 + 8 + 46 + 14), r, b + Fx.dpi(12 + 56 + 24));
+        vs.setPadding(l, fullscreen ? t + Fx.dpi(8) : t + Fx.dpi(8 + 48 + 6), r, b + Fx.dpi(12 + 56 + 8));
     }
 
     @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
         super.onSizeChanged(w, h, ow, oh);
-        if (w > 0 && w != builtWidth) { builtWidth = w; setInsets(insetL, insetT, insetR, insetB); rebuildPages(); }
+        if (w > 0 && w != builtWidth) {
+            builtWidth = w;
+            setInsets(insetL, insetT, insetR, insetB);
+            // Building inside the layout pass left the new page views unmeasured (blank screen until the next rebuild), so defer it.
+            post(new Runnable() { @Override public void run() { if (getWidth() > 0) { rebuildPages(); vs.requestLayout(); requestLayout(); } } });
+        }
     }
 
     SnapHScroll hscroll() { return hs; }
@@ -287,7 +307,7 @@ final class EditorScreen extends FrameLayout implements DrawingView.Host, Editor
         built = true;
         boolean paper = note.notebookLook;
         int avail = w - insetL - insetR;
-        int pw = paper ? Math.min(avail - Fx.dpi(24), Fx.dpi(820)) : Math.min(avail, Fx.dpi(900));
+        int pw = paper ? Math.min(avail - Fx.dpi(8), Fx.dpi(1000)) : Math.min(avail, Fx.dpi(1000));
         int scrollY = vs.getScrollY();
         vs.removeAllViews();
         pagesBox.removeAllViews();
@@ -297,7 +317,7 @@ final class EditorScreen extends FrameLayout implements DrawingView.Host, Editor
         pagesBox.setOrientation(vertical ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
         pagesBox.setGravity(vertical ? Gravity.CENTER_HORIZONTAL : Gravity.TOP);
         int pad = Math.max(0, (avail - pw) / 2);
-        pagesBox.setPadding(vertical ? 0 : pad, Fx.dpi(paper ? 6 : 0), vertical ? 0 : pad, Fx.dpi(24));
+        pagesBox.setPadding(vertical ? 0 : pad, Fx.dpi(paper ? 2 : 0), vertical ? 0 : pad, Fx.dpi(12));
         for (int i = 0; i < note.pages.size(); i++) {
             Model.Page p = note.pages.get(i);
             PageView pv = new PageView(getContext(), pal, note, p, pw, this, paper);
@@ -306,7 +326,7 @@ final class EditorScreen extends FrameLayout implements DrawingView.Host, Editor
             pv.editor.degrees = app.prefs.degrees();
             pv.editor.digits = app.prefs.digits();
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(pw, ViewGroup.LayoutParams.WRAP_CONTENT);
-            if (paper) { if (vertical) lp.topMargin = Fx.dpi(i == 0 ? 6 : 14); else lp.rightMargin = Fx.dpi(14); }
+            if (paper) { if (vertical) lp.topMargin = Fx.dpi(i == 0 ? 2 : 10); else lp.rightMargin = Fx.dpi(10); }
             pagesBox.addView(pv, lp);
             pages.add(pv);
             lastSnap.put(p.id, pv.editor.snapshot());
@@ -319,7 +339,7 @@ final class EditorScreen extends FrameLayout implements DrawingView.Host, Editor
             hs.setFillViewport(true);
             hs.addView(pagesBox, new ViewGroup.LayoutParams(-2, -2));
             vs.addView(hs, new ViewGroup.LayoutParams(-1, -2));
-            hs.setPages(pages, pw + Fx.dpi(14));
+            hs.setPages(pages, pw + Fx.dpi(10));
             hs.setOnScrollChangeListener(new OnScrollChangeListener() { @Override public void onScrollChange(View v, int x, int y, int ox, int oy) { updateIndicator(); } });
         }
         setInsets(insetL, insetT, insetR, insetB);
@@ -427,6 +447,22 @@ final class EditorScreen extends FrameLayout implements DrawingView.Host, Editor
         alignBtn.setIcon(a == 1 ? Icons.ALIGN_C : a == 2 ? Icons.ALIGN_R : Icons.ALIGN_L);
     }
 
+    void toggleFavorite() { note.favorite = !note.favorite; changed(); updateActionStates(); }
+
+    boolean currentPageLocked() {
+        PageView pv = pages.isEmpty() ? null : pages.get(Math.min(currentIndex(), pages.size() - 1));
+        return pv != null && pv.page.locked;
+    }
+
+    void toggleLock() {
+        PageView pv = currentPage();
+        if (pv == null) return;
+        commitAll();
+        pv.setLocked(!pv.page.locked);
+        if (pv.page.locked) { pv.editor.clearFocus(); Compat.hideKeyboard(pv); }
+        changed(); updateActionStates();
+    }
+
     void updateActionStates() {
         fav.setActive(note.favorite);
         PageView pv = pages.isEmpty() ? null : pages.get(Math.min(currentIndex(), pages.size() - 1));
@@ -450,7 +486,15 @@ final class EditorScreen extends FrameLayout implements DrawingView.Host, Editor
         if (dirty) { syncToModel(); app.store.changed(note); dirty = false; }
     }
 
-    void release() { main.removeCallbacksAndMessages(null); app.store.setSyncer(note.id, null); }
+    /** Leaves a blank title as "Unnamed note", numbering further unnamed notes (Unnamed note 2, 3, ...). */
+    void finalizeTitle() {
+        if (note.name != null && !note.name.trim().isEmpty()) return;
+        if (fresh && note.pages.size() == 1 && note.isEmpty()) return;
+        note.name = app.store.nextUnnamed(note);
+        app.store.changed(note);
+    }
+
+    void release() { finalizeTitle(); main.removeCallbacksAndMessages(null); app.store.setSyncer(note.id, null); }
 
     // ------------------------------------------------------------------ undo / redo
     void commitAll() {
@@ -570,11 +614,9 @@ final class EditorScreen extends FrameLayout implements DrawingView.Host, Editor
             exitFull.setAlpha(0f);
             exitFull.animate().alpha(1f).setDuration(250).start();
             topBar.animate().alpha(0f).translationY(-Fx.dp(30)).setDuration(250).start();
-            strip.animate().alpha(0f).translationY(-Fx.dp(30)).setDuration(250).start();
         } else {
             exitFull.setVisibility(GONE);
             topBar.animate().alpha(1f).translationY(0).setDuration(250).start();
-            strip.animate().alpha(1f).translationY(0).setDuration(250).start();
         }
         topBar.setEnabled(!on);
         back.setClickable(!on); book.setClickable(!on); addPage.setClickable(!on); menu.setClickable(!on);
@@ -638,7 +680,6 @@ final class EditorScreen extends FrameLayout implements DrawingView.Host, Editor
         searchBar.setAlpha(0f);
         searchBar.animate().alpha(1f).setDuration(220).start();
         topBar.animate().alpha(0f).setDuration(150).start();
-        strip.animate().alpha(0f).setDuration(150).start();
         searchField.requestFocus();
         android.view.inputmethod.InputMethodManager m = (android.view.inputmethod.InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
         if (m != null) m.showSoftInput(searchField, 0);
@@ -650,7 +691,6 @@ final class EditorScreen extends FrameLayout implements DrawingView.Host, Editor
         searchField.setText("");
         Compat.hideKeyboard(searchField);
         topBar.animate().alpha(fullscreen ? 0f : 1f).setDuration(200).start();
-        strip.animate().alpha(fullscreen ? 0f : 1f).setDuration(200).start();
     }
 
     private void clearHighlights() {

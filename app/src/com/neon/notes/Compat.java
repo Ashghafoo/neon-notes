@@ -26,11 +26,21 @@ final class Compat {
         return w.getSystemWindowInsetBottom() > Fx.dp(160);
     }
 
+    /**
+     * Window.getInsetsController() dereferences the DecorView, which PhoneWindow only creates lazily.
+     * Called from onCreate() before setContentView() it can hit a null decor (NPE in PhoneWindow.getInsetsController).
+     * getDecorView() forces the decor to be installed first, which is what AndroidX WindowCompat does as well.
+     */
+    private static WindowInsetsController controller(Window w) {
+        if (w.getDecorView() == null) return null;
+        return w.getInsetsController();
+    }
+
     static void edgeToEdge(Activity a, boolean darkIcons) {
         Window w = a.getWindow();
         if (Build.VERSION.SDK_INT >= 30) {
             w.setDecorFitsSystemWindows(false);
-            WindowInsetsController c = w.getInsetsController();
+            WindowInsetsController c = controller(w);
             if (c != null) {
                 int m = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
                 c.setSystemBarsAppearance(darkIcons ? m : 0, m);
@@ -51,7 +61,7 @@ final class Compat {
     static void immersive(Activity a, boolean on, boolean darkIcons) {
         Window w = a.getWindow();
         if (Build.VERSION.SDK_INT >= 30) {
-            WindowInsetsController c = w.getInsetsController();
+            WindowInsetsController c = controller(w);
             if (c == null) return;
             if (on) {
                 c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);

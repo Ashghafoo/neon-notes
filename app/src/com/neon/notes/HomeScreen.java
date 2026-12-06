@@ -174,7 +174,7 @@ final class HomeScreen extends FrameLayout implements Store.Listener {
         bottomRow.addView(pill, new LinearLayout.LayoutParams(0, Fx.dpi(60), 1f));
         compose = new Widgets.GlassButton(c, pal, Icons.COMPOSE, 60).desc("New note").frosted(scroll);
         LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(Fx.dpi(60), Fx.dpi(60));
-        cl.leftMargin = Fx.dpi(12);
+        cl.leftMargin = Fx.dpi(10);
         bottomRow.addView(compose, cl);
         listPane.addView(bottomRow, new LayoutParams(-1, -2, Gravity.BOTTOM));
 
@@ -232,7 +232,7 @@ final class HomeScreen extends FrameLayout implements Store.Listener {
     private void requestLayoutAll() { listPane.requestLayout(); }
 
     private void applyScrollPadding() {
-        int topPad = insetT + Fx.dpi(10 + 52 + 6) + (mode == ALL ? Fx.dpi(64) : Fx.dpi(mode == TRASH ? 40 : 8));
+        int topPad = insetT + Fx.dpi(10 + 52 + 6) + (mode == ALL ? Fx.dpi(64 + 18) : Fx.dpi(mode == TRASH ? 40 : 8));
         int side = Fx.dpi(rail ? 18 : 12);
         scroll.setPadding((rail ? 0 : insetL) + side, topPad, (expanded ? 0 : insetR) + side, insetB + Fx.dpi(14 + 60 + 24));
     }
