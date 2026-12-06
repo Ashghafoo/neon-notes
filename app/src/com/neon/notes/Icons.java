@@ -82,18 +82,39 @@ final class Icons {
     @SuppressWarnings("unchecked")
     private static final List<El>[] CACHE = new List[53];
 
+    /**
+     * Splits a compact path such as "M5 7 H19" into command letters and numbers: "M","5","7","H","19".
+     * The icon strings glue the command letter to its first number ("M5", "H19", "w1.45"), so splitting on
+     * whitespace alone leaves tokens that no command matches and every icon comes out empty.
+     */
+    private static String[] tokens(String part) {
+        List<String> out = new ArrayList<>();
+        int n = part.length(), i = 0;
+        while (i < n) {
+            char ch = part.charAt(i);
+            if (Character.isLetter(ch)) { out.add(String.valueOf(ch)); i++; }
+            else if (ch == '-' || ch == '.' || Character.isDigit(ch)) {
+                int j = i + 1;
+                while (j < n && (Character.isDigit(part.charAt(j)) || part.charAt(j) == '.')) j++;
+                out.add(part.substring(i, j));
+                i = j;
+            } else i++;
+        }
+        return out.toArray(new String[0]);
+    }
+
     private static List<El> parse(int id) {
         if (CACHE[id] != null) return CACHE[id];
         List<El> out = new ArrayList<>();
         for (String part : D[id].split("\\|")) {
             El e = new El();
-            String[] t = part.trim().split("\\s+");
+            String[] t = tokens(part);
             int i = 0;
             float x = 0, y = 0, sx = 0, sy = 0;
             while (i < t.length) {
                 String c = t[i++];
-                if (c.startsWith("w") && c.length() > 1 && Character.isDigit(c.charAt(1))) { e.wm = Float.parseFloat(c.substring(1)); continue; }
                 switch (c) {
+                    case "w": e.wm = f(t, i); i += 1; break;
                     case "M": x = sx = f(t, i); y = sy = f(t, i + 1); e.stroke.moveTo(x, y); i += 2; break;
                     case "L": x = f(t, i); y = f(t, i + 1); e.stroke.lineTo(x, y); i += 2; break;
                     case "H": x = f(t, i); e.stroke.lineTo(x, y); i += 1; break;

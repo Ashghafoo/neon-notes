@@ -35,7 +35,7 @@ final class PageView extends FrameLayout {
         editor.setHint("Start writing, or draw and handwrite math anywhere");
         draw = new DrawingView(c, page, host);
         draw.scale = scale;
-        addView(editor, new LayoutParams(0, 0));
+        addView(editor, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         addView(draw, new LayoutParams(0, 0));
         editor.load(page.text, page.runs);
         applyStyle();

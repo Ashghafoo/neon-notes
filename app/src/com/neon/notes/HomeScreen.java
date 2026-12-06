@@ -122,7 +122,7 @@ final class HomeScreen extends FrameLayout implements Store.Listener {
 
         topRow = new LinearLayout(c);
         topRow.setGravity(Gravity.CENTER_VERTICAL);
-        burger = new Widgets.GlassButton(c, pal, Icons.MENU, 52).desc("Menu");
+        burger = new Widgets.GlassButton(c, pal, Icons.MENU, 52).flat().desc("Menu");
         burger.setVisibility(rail ? GONE : VISIBLE);
         topRow.addView(burger);
         title = Widgets.text(c, "", 26, pal.text, Fx.semibold);
@@ -232,7 +232,8 @@ final class HomeScreen extends FrameLayout implements Store.Listener {
 
     private void applyScrollPadding() {
         int topPad = insetT + Fx.dpi(10 + 52 + 6) + (mode == ALL ? Fx.dpi(64 + 18) : Fx.dpi(mode == TRASH ? 40 : 8));
-        int side = Fx.dpi(rail ? 18 : 12);
+        boolean preview = app.prefs.layout() != Prefs.LAYOUT_CARDS;
+        int side = Fx.dpi(rail ? 18 : (preview ? 36 : 12));
         scroll.setPadding((rail ? 0 : insetL) + side, topPad, (expanded ? 0 : insetR) + side, insetB + Fx.dpi(14 + 60 + 24));
     }
 
@@ -285,9 +286,16 @@ final class HomeScreen extends FrameLayout implements Store.Listener {
             t.setOnLongClickListener(new OnLongClickListener() { @Override public boolean onLongClick(View v) { categoryMenu(cat); return true; } });
             chips.addView(t, lp);
         }
-        Widgets.GlassButton plus = new Widgets.GlassButton(c, pal, Icons.PLUS, 50).desc("Add category");
-        plus.pill = false;
-        chips.addView(plus);
+        TextView plus = Widgets.text(c, "+", 20, pal.text, Fx.semibold);
+        plus.setGravity(Gravity.CENTER);
+        plus.setPadding(Fx.dpi(20), Fx.dpi(13), Fx.dpi(20), Fx.dpi(13));
+        GradientDrawable pg = Widgets.round(pal.chip, 18);
+        pg.setStroke(Fx.dpi(1), pal.rimLo);
+        plus.setBackground(pg);
+        plus.setContentDescription("Add category");
+        plus.setClickable(true);
+        Widgets.press(plus);
+        chips.addView(plus, new LinearLayout.LayoutParams(-2, -2));
         plus.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) {
             Sheets.input(c, pal, "New category", "Name", "", new Sheets.TextResult() { @Override public void onText(String s) {
                 List<String> l = app.prefs.categories();
@@ -337,7 +345,8 @@ final class HomeScreen extends FrameLayout implements Store.Listener {
         boolean cards = app.prefs.layout() == Prefs.LAYOUT_CARDS;
         int cols = cards ? (widthDp >= 840 ? 1 : widthDp >= 600 ? 2 : 1) : (expanded ? 2 : widthDp >= 600 ? 3 : 2);
         if (expanded && cards) cols = 1;
-        masonry.setColumns(cols, Fx.dpi(cards ? 12 : 8));
+        masonry.setColumns(cols, Fx.dpi(cards ? 12 : (rail ? 8 : 20)));
+        applyScrollPadding();
         List<Model.Note> notes = visibleNotes();
         int i = 0;
         for (final Model.Note n : notes) {
@@ -362,12 +371,7 @@ final class HomeScreen extends FrameLayout implements Store.Listener {
         final Context c = getContext();
         boolean searching = !query.isEmpty();
         if (mode == ALL && !searching && app.store.countAll() == 0) {
-            Widgets.GlassButton big = new Widgets.GlassButton(c, pal, Icons.COMPOSE, 96);
-            big.setActive(true);
-            big.setLayoutParams(new LinearLayout.LayoutParams(Fx.dpi(96), Fx.dpi(96)));
-            big.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) { newNote(v); } });
-            emptyState.addView(big);
-            emptyText.setText("No notes yet\nTap the button to write your first note");
+            emptyText.setText("No notes yet\nTap the new note button below to write your first note");
         } else if (searching) emptyText.setText("No notes match “" + query + "”");
         else if (mode == ALL) emptyText.setText("No notes in " + category + "\nTap the button to add one");
         else if (mode == LOCKED) emptyText.setText("No locked notes\nTouch and hold a note to lock it");
@@ -691,7 +695,9 @@ final class HomeScreen extends FrameLayout implements Store.Listener {
         @Override protected void onMeasure(int ws, int hs) {
             int w = MeasureSpec.getSize(ws);
             float pad = Fx.dp(cardStyle ? 20 : 22);
-            int tw = (int) (w - 2 * pad);
+            boolean phonePreview = !cardStyle && !home.rail;
+            float padX = phonePreview ? Fx.dp(16) : pad, padY = phonePreview ? Fx.dp(24) : pad;
+            int tw = (int) (w - 2 * padX);
             Palette pal = home.pal;
             bp.setTypeface(cardStyle ? Fx.regular : Fx.medium);
             bp.setTextSize(Fx.dp(cardStyle ? 14.5f : 17f));
@@ -714,7 +720,7 @@ final class HomeScreen extends FrameLayout implements Store.Listener {
                 String t = note.preview(8);
                 if (t.isEmpty()) t = thumb ? "" : "Empty note";
                 body = t.isEmpty() ? null : StaticLayout.Builder.obtain(t, 0, t.length(), bp, tw).setMaxLines(7).setEllipsize(TextUtils.TruncateAt.END).setLineSpacing(0, 1.05f).build();
-                h = (body == null ? Fx.dp(130) : body.getHeight()) + 2 * pad;
+                h = (body == null ? Fx.dp(130) : body.getHeight()) + 2 * padY;
                 h = Math.max(h, Fx.dp(112));
             }
             setMeasuredDimension(w, (int) h);
@@ -723,7 +729,7 @@ final class HomeScreen extends FrameLayout implements Store.Listener {
         @Override protected void onDraw(Canvas c) {
             Palette pal = home.pal;
             float w = getWidth(), h = getHeight();
-            float r = Fx.dp(cardStyle ? 28 : 34);
+            float r = Fx.dp(cardStyle ? 28 : (home.rail ? 34 : 42));
             RectF rect = new RectF(0.5f, 0.5f, w - 0.5f, h - 0.5f);
             p.setStyle(Paint.Style.FILL);
             p.setShader(new android.graphics.LinearGradient(0, 0, 0, h, pal.cardHi, pal.card, android.graphics.Shader.TileMode.CLAMP));
@@ -758,8 +764,10 @@ final class HomeScreen extends FrameLayout implements Store.Listener {
                 c.drawText(meta, pad, by + Fx.dp(8), p);
                 if (note.favorite) Icons.draw(c, Icons.STAR, w - pad - Fx.dp(10), pad + Fx.dp(10), Fx.dp(22), pal.accent, pal.accent, true);
             } else {
-                if (body != null) { c.save(); c.translate(pad, (h - body.getHeight()) / 2f); body.draw(c); c.restore(); }
-                else if (thumb) drawThumb(c, pad, pad, w - 2 * pad, h - 2 * pad);
+                boolean phonePreview = !home.rail;
+                float padX = phonePreview ? Fx.dp(16) : pad, padY = phonePreview ? Fx.dp(24) : pad;
+                if (body != null) { c.save(); c.translate(padX, (h - body.getHeight()) / 2f); body.draw(c); c.restore(); }
+                else if (thumb) drawThumb(c, padX, padY, w - 2 * padX, h - 2 * padY);
                 if (note.favorite) Icons.draw(c, Icons.STAR, w - Fx.dp(22), Fx.dp(24), Fx.dp(18), pal.accent, pal.accent, true);
             }
         }

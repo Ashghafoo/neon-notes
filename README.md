@@ -19,10 +19,11 @@ minSdk 26, targetSdk 35. Everything is processed on-device.
 - The EliteAI button shows the supplied logo and opens a "coming soon" sheet; no AI features yet.
 - The Android layer was compile-checked but not run on a device, so expect some first-run fixes.
 
-## v5 changes
+## v5-v7 changes
 - Fixed crash on launch (Window.getInsetsController before decor exists) and blank page area on open (pages are now built after layout).
 - Editable title in the editor top bar ("Unnamed note", "Unnamed note 2", ... when left empty).
 - Favourite / Lock / Save as moved into the hamburger menu.
 - Pages use nearly the full screen width and sit closer to the top and bottom bars.
 - EliteAI emblem sits inside the bottom bar, without a disc.
 - More space between the category tabs and the note grid; search bar and compose button restyled after the prototype (compose icon: filled square with pen).
+- v7: fixed icons that were missing (compact path strings are tokenised again), lines disappearing when pressing Enter (editor is wrap-content again), removed the big first-launch circle button; kept the v4 home-screen fixes.
