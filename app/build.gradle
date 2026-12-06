@@ -1,0 +1,45 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.neon.notes'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.neon.notes'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '1.0'
+    }
+
+    // Plain-Java project that keeps sources outside the default src/main layout.
+    sourceSets {
+        main {
+            manifest.srcFile 'AndroidManifest.xml'
+            java.srcDirs = ['src']
+            res.srcDirs = ['res']
+            assets.srcDirs = ['assets']
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    // .bin and fonts must stay uncompressed-friendly for fast asset reads
+    androidResources {
+        noCompress 'bin', 'ttf'
+    }
+    lint {
+        abortOnError false
+    }
+}
