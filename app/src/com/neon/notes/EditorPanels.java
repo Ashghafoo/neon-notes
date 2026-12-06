@@ -22,15 +22,18 @@ final class EditorPanels {
     private EditorPanels() { }
 
     static void menu(final EditorScreen ed) {
-        final Sheets.Sheet s = Sheets.sheet(ed.getContext(), ed.pal, null);
-        s.row(Icons.SEARCH, "Search on this page", null, new Runnable() { @Override public void run() { ed.openSearch(); } }, false);
-        s.row(Icons.SORT, "Page sorter", ed.note.pages.size() + (ed.note.pages.size() == 1 ? " page" : " pages"), new Runnable() { @Override public void run() { sorter(ed); } }, false);
-        s.row(Icons.STYLE, "Note background style", null, new Runnable() { @Override public void run() { backgroundStyle(ed); } }, false);
-        s.row(Icons.PAGE_SETTINGS, "Page settings", null, new Runnable() { @Override public void run() { pageSettings(ed); } }, false);
-        s.row(Icons.FULLSCREEN, "Full screen", null, new Runnable() { @Override public void run() { ed.setFullscreen(true); } }, false);
-        s.row(Icons.STAR, ed.note.favorite ? "Remove from favourites" : "Add to favourites", null, new Runnable() { @Override public void run() { ed.toggleFavorite(); } }, false);
-        s.row(ed.currentPageLocked() ? Icons.UNLOCK : Icons.LOCK, ed.currentPageLocked() ? "Unlock page" : "Lock page", null, new Runnable() { @Override public void run() { ed.toggleLock(); } }, false);
-        s.row(Icons.SAVE, "Save as", ".neon, Word, PDF or text", new Runnable() { @Override public void run() { saveAs(ed); } }, false);
+        final Sheets.Popover s = new Sheets.Popover(ed.getContext(), ed.pal, ed, ed.menuAnchor());
+        s.row("Search on this page", null, new Runnable() { @Override public void run() { ed.openSearch(); } });
+        s.row("Page sorter", ed.note.pages.size() + (ed.note.pages.size() == 1 ? " page" : " pages"), new Runnable() { @Override public void run() { sorter(ed); } });
+        s.row("Note background style", null, new Runnable() { @Override public void run() { backgroundStyle(ed); } });
+        s.row("Page settings", null, new Runnable() { @Override public void run() { pageSettings(ed); } });
+        s.divider();
+        s.row("Full screen", null, new Runnable() { @Override public void run() { ed.setFullscreen(true); } });
+        s.divider();
+        LinearLayout icons = s.iconRow();
+        s.icon(icons, Icons.STAR, ed.note.favorite, true, ed.note.favorite ? "Remove from favourites" : "Add to favourites", new Runnable() { @Override public void run() { ed.toggleFavorite(); } });
+        s.icon(icons, ed.currentPageLocked() ? Icons.UNLOCK : Icons.LOCK, ed.currentPageLocked(), false, ed.currentPageLocked() ? "Unlock page" : "Lock page", new Runnable() { @Override public void run() { ed.toggleLock(); } });
+        s.icon(icons, Icons.SAVE, false, false, "Save as .neon, Word, PDF or text", new Runnable() { @Override public void run() { saveAs(ed); } });
         s.show();
     }
 

@@ -153,7 +153,7 @@ final class HomeScreen extends FrameLayout implements Store.Listener {
 
         bottomRow = new LinearLayout(c);
         bottomRow.setGravity(Gravity.CENTER_VERTICAL);
-        FrameLayout pill = new Widgets.FrostPill(c, pal, scroll, 30);
+        FrameLayout pill = new Widgets.FrostPill(c, pal, scroll, 34);
         searchField = new EditText(c);
         searchField.setBackground(null);
         searchField.setHint("search");
@@ -166,14 +166,14 @@ final class HomeScreen extends FrameLayout implements Store.Listener {
         searchField.setSingleLine(true);
         searchField.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
         searchField.setPadding(Fx.dpi(56), 0, Fx.dpi(60), 0);
-        pill.addView(searchField, new FrameLayout.LayoutParams(-1, Fx.dpi(60)));
+        pill.addView(searchField, new FrameLayout.LayoutParams(-1, Fx.dpi(68)));
         Widgets.GlassButton sicon = new Widgets.GlassButton(c, pal, Icons.SEARCH, 44).flat();
         sicon.setClickable(false);
         pill.addView(sicon, new FrameLayout.LayoutParams(Fx.dpi(44), Fx.dpi(44), Gravity.END | Gravity.CENTER_VERTICAL));
         ((FrameLayout.LayoutParams) sicon.getLayoutParams()).rightMargin = Fx.dpi(10);
-        bottomRow.addView(pill, new LinearLayout.LayoutParams(0, Fx.dpi(60), 1f));
-        compose = new Widgets.GlassButton(c, pal, Icons.COMPOSE, 60).desc("New note").frosted(scroll);
-        LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(Fx.dpi(60), Fx.dpi(60));
+        bottomRow.addView(pill, new LinearLayout.LayoutParams(0, Fx.dpi(68), 1f));
+        compose = new Widgets.GlassButton(c, pal, Icons.COMPOSE, 68).desc("New note").frosted(scroll);
+        LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(Fx.dpi(68), Fx.dpi(68));
         cl.leftMargin = Fx.dpi(10);
         bottomRow.addView(compose, cl);
         listPane.addView(bottomRow, new LayoutParams(-1, -2, Gravity.BOTTOM));
@@ -223,7 +223,7 @@ final class HomeScreen extends FrameLayout implements Store.Listener {
         chipScroll.setPadding((rail ? 0 : l) + side, 0, side, 0);
         ((LayoutParams) trashBanner.getLayoutParams()).topMargin = t + topHeader + Fx.dpi(6);
         bottomRow.setPadding((rail ? 0 : l) + side, 0, (expanded ? 0 : r) + side, b + Fx.dpi(14));
-        ((LayoutParams) undoBar.getLayoutParams()).bottomMargin = b + Fx.dpi(14 + 60 + 14);
+        ((LayoutParams) undoBar.getLayoutParams()).bottomMargin = b + Fx.dpi(14 + 68 + 14);
         applyScrollPadding();
         requestLayoutAll();
     }
@@ -234,7 +234,7 @@ final class HomeScreen extends FrameLayout implements Store.Listener {
         int topPad = insetT + Fx.dpi(10 + 52 + 6) + (mode == ALL ? Fx.dpi(64 + 18) : Fx.dpi(mode == TRASH ? 40 : 8));
         boolean preview = app.prefs.layout() != Prefs.LAYOUT_CARDS;
         int side = Fx.dpi(rail ? 18 : (preview ? 36 : 12));
-        scroll.setPadding((rail ? 0 : insetL) + side, topPad, (expanded ? 0 : insetR) + side, insetB + Fx.dpi(14 + 60 + 24));
+        scroll.setPadding((rail ? 0 : insetL) + side, topPad, (expanded ? 0 : insetR) + side, insetB + Fx.dpi(14 + 68 + 24));
     }
 
     // ------------------------------------------------------------------ mode & chips
@@ -551,7 +551,7 @@ final class HomeScreen extends FrameLayout implements Store.Listener {
         drawerLayer.addView(scrim, new LayoutParams(-1, -1));
         final NavPanel panel = new NavPanel(c, this, false);
         panel.setPadding(insetL, insetT, 0, insetB);
-        panel.setBackground(Widgets.round(pal.sheet, 0));
+        panel.frostFrom(getChildAt(0));
         final int w = Math.min(Fx.dpi(320), (int) (getWidth() * 0.84f));
         LayoutParams pl = new LayoutParams(w, -1);
         drawerLayer.addView(panel, pl);
@@ -561,7 +561,7 @@ final class HomeScreen extends FrameLayout implements Store.Listener {
         addView(drawerLayer, new LayoutParams(-1, -1));
         panel.refresh();
         final View p = panel;
-        Fx.animate(0f, 1f, 380, Fx.EMPHASIZED, new Fx.Frame() { @Override public void apply(float t) { scrim.setAlpha(t); p.setTranslationX(-w * (1 - t)); } }, null);
+        Fx.animate(0f, 1f, 380, Fx.EMPHASIZED, new Fx.Frame() { @Override public void apply(float t) { scrim.setAlpha(t); p.setTranslationX(-w * (1 - t)); p.invalidate(); } }, null);
         drawerLayer.setTag(panel);
         host.backStateChanged();
     }
@@ -572,6 +572,7 @@ final class HomeScreen extends FrameLayout implements Store.Listener {
         View scrim = drawerLayer.getChildAt(0), panel = drawerLayer.getChildAt(1);
         scrim.setAlpha(open);
         panel.setTranslationX(-panel.getWidth() * (1 - open));
+        panel.invalidate();
     }
 
     void closeDrawer() {
@@ -582,7 +583,7 @@ final class HomeScreen extends FrameLayout implements Store.Listener {
         final View scrim = layer.getChildAt(0), panel = layer.getChildAt(1);
         final float s0 = scrim.getAlpha();
         final float t0 = panel.getTranslationX();
-        Fx.animate(0f, 1f, 260, Fx.STANDARD, new Fx.Frame() { @Override public void apply(float t) { scrim.setAlpha(s0 * (1 - t)); panel.setTranslationX(t0 + (-panel.getWidth() - t0) * t); } },
+        Fx.animate(0f, 1f, 260, Fx.STANDARD, new Fx.Frame() { @Override public void apply(float t) { scrim.setAlpha(s0 * (1 - t)); panel.setTranslationX(t0 + (-panel.getWidth() - t0) * t); panel.invalidate(); } },
                 new Runnable() { @Override public void run() { removeView(layer); } });
         host.backStateChanged();
     }
@@ -603,6 +604,29 @@ final class HomeScreen extends FrameLayout implements Store.Listener {
         private final HomeScreen home;
         private final boolean compact;
         private final LinearLayout items;
+        private Widgets.Frost frost;
+        private View frostSrc;
+        private final Paint fp = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        /** Turns the panel into live liquid glass that blurs whatever is behind it (used by the slide-in drawer only). */
+        void frostFrom(View src) {
+            frostSrc = src;
+            frost = new Widgets.Frost();
+            setBackground(null);
+            setWillNotDraw(false);
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            if (frost == null) { super.onDraw(c); return; }
+            float w = getWidth(), h = getHeight();
+            RectF r = new RectF(0, 0, w, h);
+            Widgets.glassFill(c, fp, frost, this, frostSrc, r, 0f, home.pal);
+            fp.setStyle(Paint.Style.STROKE);
+            fp.setStrokeWidth(Fx.dp(1.4f));
+            fp.setShader(new android.graphics.LinearGradient(0, 0, 0, h, home.pal.rimHi, home.pal.rimLo, android.graphics.Shader.TileMode.CLAMP));
+            c.drawLine(w - Fx.dp(0.7f), 0, w - Fx.dp(0.7f), h, fp);
+            fp.setShader(null);
+        }
 
         NavPanel(Context c, HomeScreen home, boolean compact) {
             super(c);

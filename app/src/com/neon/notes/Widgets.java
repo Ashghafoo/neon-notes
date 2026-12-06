@@ -25,48 +25,133 @@ import android.widget.TextView;
 final class Widgets {
     private Widgets() { }
 
-    /** Frosted-glass backdrop: a heavily down-sampled copy of the view behind, scaled back up (cheap, soft blur). */
+    /**
+     * Live frosted-glass backdrop: the view behind is re-captured at low resolution on every draw, run through a
+     * multi-pass box blur (a close match for a gaussian), saturated and slightly magnified like a thick lens.
+     */
     static final class Frost {
-        private static final int DS = 14;
+        private static final int DS = 8, PASSES = 3, RADIUS = 2;
         private Bitmap small;
         private Canvas sc;
+        private int[] px, tmp;
         private final Paint bp = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
         private final int[] a = new int[2], b = new int[2];
+        private final Path clip = new Path();
+        private final RectF dst = new RectF();
 
-        void draw(Canvas c, View self, View src, RectF rect, float rad, int bg) {
+        Frost() {
+            android.graphics.ColorMatrix m = new android.graphics.ColorMatrix();
+            m.setSaturation(1.5f);
+            bp.setColorFilter(new android.graphics.ColorMatrixColorFilter(m));
+        }
+
+        void draw(Canvas c, View self, View src, RectF rect, float rad, int bg) { draw(c, self, src, rect, rad, bg, 1.04f); }
+
+        void draw(Canvas c, View self, View src, RectF rect, float rad, int bg, float lens) {
             int w = self.getWidth(), h = self.getHeight();
             if (src == null || w <= 0 || h <= 0 || src.getWidth() == 0) return;
             int dw = Math.max(2, w / DS), dh = Math.max(2, h / DS);
             if (small == null || small.getWidth() != dw || small.getHeight() != dh) {
                 small = Bitmap.createBitmap(dw, dh, Bitmap.Config.ARGB_8888);
                 sc = new Canvas(small);
+                px = new int[dw * dh];
+                tmp = new int[dw * dh];
             }
-            self.getLocationInWindow(a);
-            src.getLocationInWindow(b);
+            self.getLocationOnScreen(a);
+            src.getLocationOnScreen(b);
             small.eraseColor(bg);
             sc.save();
             sc.scale(dw / (float) w, dh / (float) h);
             sc.translate(b[0] - a[0], b[1] - a[1]);
             try { src.draw(sc); } catch (RuntimeException ignored) { }
             sc.restore();
-            Path clip = new Path();
+            blur(dw, dh);
+            clip.reset();
             clip.addRoundRect(rect, rad, rad, Path.Direction.CW);
             c.save();
             c.clipPath(clip);
-            c.drawBitmap(small, null, new RectF(0, 0, w, h), bp);
+            c.scale(lens, lens, w / 2f, h / 2f);
+            dst.set(0, 0, w, h);
+            c.drawBitmap(small, null, dst, bp);
             c.restore();
+        }
+
+        private void blur(int w, int h) {
+            small.getPixels(px, 0, w, 0, 0, w, h);
+            for (int i = 0; i < PASSES; i++) {
+                pass(px, tmp, w, h, true);
+                pass(tmp, px, w, h, false);
+            }
+            small.setPixels(px, 0, w, 0, 0, w, h);
+        }
+
+        /** One sliding-window box blur pass along rows (horizontal) or columns, with clamped edges. */
+        private static void pass(int[] in, int[] out, int w, int h, boolean horizontal) {
+            int len = horizontal ? w : h, lines = horizontal ? h : w;
+            int step = horizontal ? 1 : w, lineStep = horizontal ? w : 1;
+            int div = 2 * RADIUS + 1;
+            for (int l = 0; l < lines; l++) {
+                int base = l * lineStep;
+                int r = 0, g = 0, bl = 0;
+                for (int i = -RADIUS; i <= RADIUS; i++) {
+                    int p = in[base + Math.max(0, Math.min(len - 1, i)) * step];
+                    r += (p >> 16) & 255; g += (p >> 8) & 255; bl += p & 255;
+                }
+                for (int i = 0; i < len; i++) {
+                    out[base + i * step] = 0xFF000000 | ((r / div) << 16) | ((g / div) << 8) | (bl / div);
+                    int add = in[base + Math.min(len - 1, i + RADIUS + 1) * step];
+                    int sub = in[base + Math.max(0, i - RADIUS) * step];
+                    r += ((add >> 16) & 255) - ((sub >> 16) & 255);
+                    g += ((add >> 8) & 255) - ((sub >> 8) & 255);
+                    bl += (add & 255) - (sub & 255);
+                }
+            }
         }
     }
 
-    /** Semi-transparent frosted pill (used for the search bar). */
+    /** Liquid-glass body: live blur, translucent tint, top sheen and a soft glow gathering along the bottom edge. */
+    static void glassFill(Canvas c, Paint p, Frost frost, View self, View src, RectF r, float rad, Palette pal) {
+        frost.draw(c, self, src, r, rad, pal.bg);
+        p.setStyle(Paint.Style.FILL);
+        p.setShader(null);
+        p.setColor(pal.dark ? 0x66303236 : 0x73FFFFFF);
+        c.drawRoundRect(r, rad, rad, p);
+        p.setShader(new LinearGradient(0, r.top, 0, r.bottom, pal.dark ? 0x2EFFFFFF : 0x70FFFFFF, 0x00000000, Shader.TileMode.CLAMP));
+        c.drawRoundRect(r, rad, rad, p);
+        p.setShader(new LinearGradient(0, r.bottom - r.height() * 0.45f, 0, r.bottom, 0x00FFFFFF, pal.dark ? 0x16FFFFFF : 0x30FFFFFF, Shader.TileMode.CLAMP));
+        c.drawRoundRect(r, rad, rad, p);
+        p.setShader(null);
+    }
+
+    /** Liquid-glass edge: diagonal rim light plus a fine specular line just inside the top edge. */
+    static void glassRim(Canvas c, Paint p, RectF r, float rad, Palette pal) {
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(Fx.dp(1.4f));
+        p.setShader(new LinearGradient(r.left, r.top, r.right, r.bottom, pal.rimHi, pal.rimLo, Shader.TileMode.CLAMP));
+        c.drawRoundRect(r, rad, rad, p);
+        float in = Fx.dp(2.4f);
+        RectF q = new RectF(r.left + in, r.top + in, r.right - in, r.bottom - in);
+        p.setStrokeWidth(Fx.dp(1f));
+        p.setShader(new LinearGradient(0, q.top, 0, q.bottom, pal.dark ? 0x55FFFFFF : 0xB0FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP));
+        float qr = Math.max(0f, rad - in);
+        c.drawRoundRect(q, qr, qr, p);
+        p.setShader(null);
+    }
+
+    /** Semi-transparent liquid-glass pill (used for the search bar): live blur, jelly squash and a glint that follows the finger. */
     static final class FrostPill extends FrameLayout {
         private final Palette pal;
         private final View source;
         private final float radius;
         private final Frost frost = new Frost();
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private float press, tx = -1, ty = -1;
+        private ValueAnimator pa;
         private final android.view.ViewTreeObserver.OnScrollChangedListener sl = new android.view.ViewTreeObserver.OnScrollChangedListener() {
             @Override public void onScrollChanged() { invalidate(); }
+        };
+        private final android.view.ViewTreeObserver.OnGlobalLayoutListener ll = new android.view.ViewTreeObserver.OnGlobalLayoutListener() {
+            @Override public void onGlobalLayout() { invalidate(); }
         };
 
         FrostPill(Context c, Palette pal, View source, float radiusDp) {
@@ -75,24 +160,70 @@ final class Widgets {
             setWillNotDraw(false);
         }
 
-        @Override protected void onAttachedToWindow() { super.onAttachedToWindow(); getViewTreeObserver().addOnScrollChangedListener(sl); }
-        @Override protected void onDetachedFromWindow() { super.onDetachedFromWindow(); getViewTreeObserver().removeOnScrollChangedListener(sl); }
+        @Override protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            getViewTreeObserver().addOnScrollChangedListener(sl);
+            getViewTreeObserver().addOnGlobalLayoutListener(ll);
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            super.onDetachedFromWindow();
+            getViewTreeObserver().removeOnScrollChangedListener(sl);
+            getViewTreeObserver().removeOnGlobalLayoutListener(ll);
+        }
+
+        /** Watches touches without consuming them, so the search field keeps working exactly as before. */
+        @Override public boolean dispatchTouchEvent(MotionEvent e) {
+            int m = e.getActionMasked();
+            if (m == MotionEvent.ACTION_DOWN || m == MotionEvent.ACTION_MOVE) { tx = e.getX(); ty = e.getY(); if (press > 0) invalidate(); }
+            if (m == MotionEvent.ACTION_DOWN) to(1f);
+            else if (m == MotionEvent.ACTION_UP || m == MotionEvent.ACTION_CANCEL) to(0f);
+            boolean r = super.dispatchTouchEvent(e);
+            if (m == MotionEvent.ACTION_DOWN && !r) to(0f);
+            return r;
+        }
+
+        private void to(float v) {
+            if (pa != null) pa.cancel();
+            pa = Fx.animate(press, v, v > press ? 120 : 380, v > press ? Fx.STANDARD : Fx.SPRING, new Fx.Frame() {
+                @Override public void apply(float x) { press = x; invalidate(); }
+            }, null);
+        }
 
         @Override protected void onDraw(Canvas c) {
             float w = getWidth(), h = getHeight();
-            RectF r = new RectF(1f, 1f, w - 1f, h - 1f);
-            frost.draw(c, this, source, r, radius, pal.bg);
-            p.setStyle(Paint.Style.FILL);
-            p.setShader(null);
-            p.setColor(pal.dark ? 0x99383A3C : 0x99FFFFFF);
-            c.drawRoundRect(r, radius, radius, p);
-            p.setShader(new LinearGradient(0, r.top, 0, r.bottom, pal.dark ? 0x26FFFFFF : 0x66FFFFFF, 0x00000000, Shader.TileMode.CLAMP));
-            c.drawRoundRect(r, radius, radius, p);
-            p.setShader(new LinearGradient(r.left, r.top, r.right, r.bottom, pal.rimHi, pal.rimLo, Shader.TileMode.CLAMP));
-            p.setStyle(Paint.Style.STROKE);
-            p.setStrokeWidth(Fx.dp(1.2f));
-            c.drawRoundRect(r, radius, radius, p);
-            p.setShader(null);
+            RectF r = new RectF(1.5f, 1.5f, w - 1.5f, h - 1.5f);
+            c.save();
+            // jelly: the glass squashes a touch and leans toward the finger
+            float nx = tx < 0 ? 0 : Math.max(-1f, Math.min(1f, (tx - w / 2f) / (w / 2f)));
+            c.translate(nx * press * Fx.dp(3f), 0);
+            c.scale(1f + 0.018f * press, 1f - 0.06f * press, w / 2f, h / 2f);
+            glassFill(c, p, frost, this, source, r, radius, pal);
+            if (press > 0) glint(c, p, r, radius, tx < 0 ? w / 2f : tx, ty < 0 ? h / 2f : ty, press, pal.dark);
+            glassRim(c, p, r, radius, pal);
+            c.restore();
+        }
+    }
+
+    /** A vertical container drawn as a liquid-glass panel with live blur (used by the compact editor menu). */
+    static final class FrostPanel extends LinearLayout {
+        private final Palette pal;
+        private final View source;
+        private final float radius;
+        private final Frost frost = new Frost();
+        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        FrostPanel(Context c, Palette pal, View source, float radiusDp) {
+            super(c);
+            this.pal = pal; this.source = source; this.radius = Fx.dp(radiusDp);
+            setOrientation(VERTICAL);
+            setWillNotDraw(false);
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            RectF r = new RectF(1.5f, 1.5f, getWidth() - 1.5f, getHeight() - 1.5f);
+            glassFill(c, p, frost, this, source, r, radius, pal);
+            glassRim(c, p, r, radius, pal);
         }
     }
 
@@ -118,6 +249,12 @@ final class Widgets {
         private String label;
         View frostSrc;
         private Frost frost;
+        private final android.view.ViewTreeObserver.OnScrollChangedListener fsl = new android.view.ViewTreeObserver.OnScrollChangedListener() {
+            @Override public void onScrollChanged() { if (frost != null) invalidate(); }
+        };
+        private final android.view.ViewTreeObserver.OnGlobalLayoutListener fll = new android.view.ViewTreeObserver.OnGlobalLayoutListener() {
+            @Override public void onGlobalLayout() { if (frost != null) invalidate(); }
+        };
 
         GlassButton(Context c, Palette pal, int icon, float sizeDp) {
             super(c);
@@ -134,6 +271,17 @@ final class Widgets {
         void setActive(boolean a) { active = a; invalidate(); }
         void setLabel(String s) { label = s; invalidate(); }
         GlassButton frosted(View source) { frostSrc = source; frost = new Frost(); return this; }
+
+        @Override protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            if (frost != null) { getViewTreeObserver().addOnScrollChangedListener(fsl); getViewTreeObserver().addOnGlobalLayoutListener(fll); }
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            super.onDetachedFromWindow();
+            getViewTreeObserver().removeOnScrollChangedListener(fsl);
+            getViewTreeObserver().removeOnGlobalLayoutListener(fll);
+        }
 
         @Override public boolean onTouchEvent(MotionEvent e) {
             if (!isEnabled()) return false;
@@ -171,15 +319,23 @@ final class Widgets {
                 if (frost != null && !active) frost.draw(c, this, frostSrc, rect, r, pal.bg);
                 p.setStyle(Paint.Style.FILL);
                 p.setShader(null);
-                p.setColor(active ? pal.accentContainer : (frost != null ? (pal.dark ? 0x99383A3C : 0x99FFFFFF) : pal.glass));
+                p.setColor(active ? pal.accentContainer : (frost != null ? (pal.dark ? 0x66303236 : 0x73FFFFFF) : pal.glass));
                 c.drawRoundRect(rect, r, r, p);
                 if (!flat) {
                     p.setShader(new LinearGradient(0, rect.top, 0, rect.bottom, pal.dark ? 0x22FFFFFF : 0x55FFFFFF, 0x00000000, Shader.TileMode.CLAMP));
                     c.drawRoundRect(rect, r, r, p);
-                    p.setShader(new LinearGradient(rect.left, rect.top, rect.right, rect.bottom, pal.rimHi, pal.rimLo, Shader.TileMode.CLAMP));
-                    p.setStyle(Paint.Style.STROKE);
-                    p.setStrokeWidth(Fx.dp(1.2f));
-                    c.drawRoundRect(rect, r, r, p);
+                    if (frost != null && !active) {
+                        p.setShader(new LinearGradient(0, rect.bottom - rect.height() * 0.45f, 0, rect.bottom, 0x00FFFFFF, pal.dark ? 0x16FFFFFF : 0x30FFFFFF, Shader.TileMode.CLAMP));
+                        c.drawRoundRect(rect, r, r, p);
+                    }
+                    if (frost != null && !active) { p.setShader(null); glassRim(c, p, rect, r, pal); }
+                    else {
+                        p.setShader(new LinearGradient(rect.left, rect.top, rect.right, rect.bottom, pal.rimHi, pal.rimLo, Shader.TileMode.CLAMP));
+                        p.setStyle(Paint.Style.STROKE);
+                        p.setStrokeWidth(Fx.dp(1.2f));
+                        c.drawRoundRect(rect, r, r, p);
+                    }
+                    p.setShader(null);
                 }
             }
             if (press > 0 && flat) {

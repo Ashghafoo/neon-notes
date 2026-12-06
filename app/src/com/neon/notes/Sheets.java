@@ -109,6 +109,122 @@ final class Sheets {
         }
     }
 
+    /** Compact Samsung-Notes-style popup menu anchored under a button, drawn as live liquid glass. */
+    static final class Popover {
+        final Dialog dialog;
+        private final Context ctx;
+        private final Palette pal;
+        private final View anchor;
+        private final FrameLayout root;
+        private final Widgets.FrostPanel panel;
+
+        Popover(Context c, Palette pal, View source, View anchor) {
+            this.ctx = c; this.pal = pal; this.anchor = anchor;
+            dialog = new Dialog(c, android.R.style.Theme_Translucent_NoTitleBar);
+            Window w = dialog.getWindow();
+            w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+            w.setDimAmount(0.12f);
+            w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            root = new FrameLayout(c);
+            root.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { dismiss(); } });
+            panel = new Widgets.FrostPanel(c, pal, source, 26);
+            panel.setPadding(Fx.dpi(8), Fx.dpi(8), Fx.dpi(8), Fx.dpi(8));
+            panel.setClickable(true);
+            panel.setVisibility(View.INVISIBLE);
+            int pw = Math.min(Fx.dpi(252), c.getResources().getDisplayMetrics().widthPixels - Fx.dpi(24));
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(pw, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END);
+            root.addView(panel, lp);
+            dialog.setContentView(root);
+        }
+
+        void dismiss() {
+            try { dialog.dismiss(); } catch (Exception ignored) { }
+        }
+
+        void show() {
+            dialog.show();
+            root.post(new Runnable() {
+                @Override public void run() {
+                    int[] ro = new int[2], an = new int[2];
+                    root.getLocationOnScreen(ro);
+                    anchor.getLocationOnScreen(an);
+                    FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) panel.getLayoutParams();
+                    lp.topMargin = Math.max(0, an[1] + anchor.getHeight() - ro[1] + Fx.dpi(6));
+                    lp.rightMargin = Math.max(Fx.dpi(8), (ro[0] + root.getWidth()) - (an[0] + anchor.getWidth()));
+                    panel.setLayoutParams(lp);
+                    panel.setPivotX(lp.width);
+                    panel.setPivotY(0f);
+                    panel.setScaleX(0.84f);
+                    panel.setScaleY(0.84f);
+                    panel.setAlpha(0f);
+                    panel.setVisibility(View.VISIBLE);
+                    panel.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(300).setInterpolator(Fx.SPRING).withEndAction(new Runnable() {
+                        @Override public void run() { panel.invalidate(); }
+                    }).start();
+                }
+            });
+        }
+
+        /** A compact text row with an optional small trailing hint. */
+        void row(String label, String trailing, final Runnable onClick) {
+            final LinearLayout r = new LinearLayout(ctx);
+            r.setOrientation(LinearLayout.HORIZONTAL);
+            r.setGravity(Gravity.CENTER_VERTICAL);
+            r.setPadding(Fx.dpi(14), 0, Fx.dpi(14), 0);
+            final android.graphics.drawable.GradientDrawable bg = Widgets.round(0x00000000, 16);
+            r.setBackground(bg);
+            r.addView(Widgets.text(ctx, label, 16, pal.text, Fx.medium), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            if (trailing != null) r.addView(Widgets.text(ctx, trailing, 12.5f, pal.muted, Fx.regular));
+            r.setClickable(true);
+            r.setOnTouchListener(new View.OnTouchListener() {
+                @Override public boolean onTouch(View v, android.view.MotionEvent e) {
+                    int m = e.getActionMasked();
+                    if (m == android.view.MotionEvent.ACTION_DOWN) bg.setColor(Fx.alpha(pal.text, 0.12f));
+                    else if (m == android.view.MotionEvent.ACTION_UP || m == android.view.MotionEvent.ACTION_CANCEL) bg.setColor(0x00000000);
+                    return false;
+                }
+            });
+            r.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { dismiss(); onClick.run(); } });
+            panel.addView(r, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Fx.dpi(44)));
+        }
+
+        /** Thin dashed separator between groups of rows. */
+        void divider() {
+            final android.graphics.Paint dp = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            dp.setStyle(android.graphics.Paint.Style.STROKE);
+            dp.setStrokeWidth(Fx.dp(1f));
+            dp.setColor(Fx.alpha(pal.text, 0.22f));
+            dp.setPathEffect(new android.graphics.DashPathEffect(new float[]{Fx.dp(3f), Fx.dp(3f)}, 0f));
+            View d = new View(ctx) {
+                @Override protected void onDraw(android.graphics.Canvas c) {
+                    float y = getHeight() / 2f;
+                    c.drawLine(0f, y, getWidth(), y, dp);
+                }
+            };
+            LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Fx.dpi(9));
+            dl.setMargins(Fx.dpi(6), 0, Fx.dpi(6), 0);
+            panel.addView(d, dl);
+        }
+
+        /** A row of round icon actions, spread evenly. */
+        void icon(LinearLayout row, int icon, boolean active, boolean filled, String desc, final Runnable onClick) {
+            Widgets.GlassButton g = new Widgets.GlassButton(ctx, pal, icon, 44).flat().desc(desc);
+            g.filledIcon = filled;
+            g.setActive(active);
+            g.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { dismiss(); onClick.run(); } });
+            row.addView(g, new LinearLayout.LayoutParams(0, Fx.dpi(44), 1f));
+        }
+
+        LinearLayout iconRow() {
+            LinearLayout row = new LinearLayout(ctx);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER);
+            panel.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Fx.dpi(48)));
+            return row;
+        }
+    }
+
     static Sheet sheet(Context c, Palette p, String title) { return new Sheet(c, p, title, false); }
 
     static void confirm(Context c, Palette p, String title, String msg, String ok, boolean destructive, final Runnable yes) {

@@ -447,6 +447,9 @@ final class EditorScreen extends FrameLayout implements DrawingView.Host, Editor
         alignBtn.setIcon(a == 1 ? Icons.ALIGN_C : a == 2 ? Icons.ALIGN_R : Icons.ALIGN_L);
     }
 
+    /** The top-bar menu button, used to anchor the compact menu popup. */
+    View menuAnchor() { return menu; }
+
     void toggleFavorite() { note.favorite = !note.favorite; changed(); updateActionStates(); }
 
     boolean currentPageLocked() {
