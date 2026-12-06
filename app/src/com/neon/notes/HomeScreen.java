@@ -215,7 +215,6 @@ final class HomeScreen extends FrameLayout implements Store.Listener {
         insetL = l; insetT = t; insetR = r; insetB = b;
         int side = Fx.dpi(rail ? 20 : 16);
         if (nav != null) nav.setPadding(l, t, 0, b);
-        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) listPane.getLayoutParams();
         ((LayoutParams) topRow.getLayoutParams()).topMargin = t + Fx.dpi(10);
         topRow.setPadding((rail ? 0 : l) + side, 0, side, 0);
         if (!rail) { topRow.setPadding(l + side, 0, r + side, 0); }

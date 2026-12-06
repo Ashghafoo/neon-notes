@@ -10,8 +10,8 @@ android {
         applicationId 'com.neon.notes'
         minSdk 26
         targetSdk 35
-        versionCode 5
-        versionName '1.0-v5'
+        versionCode 6
+        versionName '1.0-v6'
     }
 
     // Plain-Java project that keeps sources outside the default src/main layout.
