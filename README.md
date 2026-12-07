@@ -27,3 +27,6 @@ minSdk 26, targetSdk 35. Everything is processed on-device.
 - EliteAI emblem sits inside the bottom bar, without a disc.
 - More space between the category tabs and the note grid; search bar and compose button restyled after the prototype (compose icon: filled square with pen).
 - v7: fixed icons that were missing (compact path strings are tokenised again), lines disappearing when pressing Enter (editor is wrap-content again), removed the big first-launch circle button; kept the v4 home-screen fixes.
+
+## Final
+- App icon: adaptive icon (light), night variant (`mipmap-night-anydpi-v26`), and a single monochrome layer for themed/tinted icons (system palette, light and dark). Version name 1.0.0.
