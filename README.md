@@ -32,3 +32,4 @@ minSdk 26, targetSdk 35. Everything is processed on-device.
 - App icon: adaptive icon (light), night variant (`mipmap-night-anydpi-v26`), and a single monochrome layer for themed/tinted icons (system palette, light and dark). Version name 1.0.0.
 - Glass: on Android 12+ the blur behind the search bar, compose button, editor menu and drawer is a real GPU blur (RenderEffect, blur + saturation) of the live view behind; Android 8-11 keep the CPU blur. Tint and edge follow the neon Clock (palette-tinted fill, hairline edge bright at the corners).
 - Icon glyph scaled down about 20%.
+- Tablet: removed the third editor pane; notes open full screen, list fills the space next to the navigation.

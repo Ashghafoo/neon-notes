@@ -60,7 +60,7 @@ final class HomeScreen extends FrameLayout implements Store.Listener {
     private String category;
     private String query = "";
     private final int widthDp;
-    private final boolean rail, expanded;
+    private final boolean rail, expanded, wideNav;
     private int insetL, insetT, insetR, insetB;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable rebuild = new Runnable() { @Override public void run() { rebuildList(true); refreshNav(); } };
@@ -92,7 +92,8 @@ final class HomeScreen extends FrameLayout implements Store.Listener {
         this.app = app; this.pal = pal; this.host = host;
         setBackgroundColor(pal.bg);
         widthDp = c.getResources().getConfiguration().screenWidthDp;
-        expanded = widthDp >= 840;
+        expanded = false;                 // no third (editor) pane: notes always open full screen
+        wideNav = widthDp >= 840;
         rail = widthDp >= 600;
         category = app.prefs.category();
         if (!app.prefs.categories().contains(category)) category = app.prefs.categories().get(0);
@@ -101,8 +102,8 @@ final class HomeScreen extends FrameLayout implements Store.Listener {
         root.setOrientation(LinearLayout.HORIZONTAL);
         addView(root, new LayoutParams(-1, -1));
         if (rail) {
-            nav = new NavPanel(c, this, !expanded);
-            root.addView(nav, new LinearLayout.LayoutParams(Fx.dpi(expanded ? 280 : 88), -1));
+            nav = new NavPanel(c, this, !wideNav);
+            root.addView(nav, new LinearLayout.LayoutParams(Fx.dpi(wideNav ? 280 : 88), -1));
         }
         listPane = new FrameLayout(c);
         root.addView(listPane, expanded ? new LinearLayout.LayoutParams(Fx.dpi(Math.min(440, Math.max(340, widthDp / 3))), -1) : new LinearLayout.LayoutParams(0, -1, 1f));
@@ -343,8 +344,7 @@ final class HomeScreen extends FrameLayout implements Store.Listener {
         int sy = scroll.getScrollY();
         masonry.removeAllViews();
         boolean cards = app.prefs.layout() == Prefs.LAYOUT_CARDS;
-        int cols = cards ? (widthDp >= 840 ? 1 : widthDp >= 600 ? 2 : 1) : (expanded ? 2 : widthDp >= 600 ? 3 : 2);
-        if (expanded && cards) cols = 1;
+        int cols = cards ? (widthDp >= 600 ? 2 : 1) : (widthDp >= 840 ? 4 : widthDp >= 600 ? 3 : 2);
         masonry.setColumns(cols, Fx.dpi(cards ? 12 : (rail ? 8 : 20)));
         applyScrollPadding();
         List<Model.Note> notes = visibleNotes();
@@ -632,7 +632,7 @@ final class HomeScreen extends FrameLayout implements Store.Listener {
             super(c);
             this.home = home; this.compact = compact;
             setOrientation(VERTICAL);
-            setBackgroundColor(compact || home.expanded ? home.pal.bg : home.pal.sheet);
+            setBackgroundColor(compact || home.wideNav ? home.pal.bg : home.pal.sheet);
             if (!compact) {
                 TextView t = Widgets.text(c, "neon Notes", 24, home.pal.text, Fx.semibold);
                 t.setPadding(Fx.dpi(24), Fx.dpi(28), Fx.dpi(24), Fx.dpi(20));
