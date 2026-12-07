@@ -47,9 +47,31 @@ final class Widgets {
 
         void draw(Canvas c, View self, View src, RectF rect, float rad, int bg) { draw(c, self, src, rect, rad, bg, 1.04f); }
 
+        private GpuBlur gpu;
+        private boolean gpuFailed;
+
         void draw(Canvas c, View self, View src, RectF rect, float rad, int bg, float lens) {
             int w = self.getWidth(), h = self.getHeight();
             if (src == null || w <= 0 || h <= 0 || src.getWidth() == 0) return;
+            self.getLocationOnScreen(a);
+            src.getLocationOnScreen(b);
+            clip.reset();
+            clip.addRoundRect(rect, rad, rad, Path.Direction.CW);
+            // Android 12+: real GPU backdrop blur (RenderEffect) of the live view behind, every frame
+            if (android.os.Build.VERSION.SDK_INT >= 31 && !gpuFailed && c.isHardwareAccelerated()) {
+                int sv = c.save();
+                try {
+                    if (gpu == null) gpu = new GpuBlur();
+                    c.clipPath(clip);
+                    c.scale(lens, lens, w / 2f, h / 2f);
+                    gpu.draw(c, src, a, b, w, h, bg);
+                    return;
+                } catch (RuntimeException e) {
+                    gpuFailed = true;
+                } finally {
+                    c.restoreToCount(sv);
+                }
+            }
             int dw = Math.max(2, w / DS), dh = Math.max(2, h / DS);
             if (small == null || small.getWidth() != dw || small.getHeight() != dh) {
                 small = Bitmap.createBitmap(dw, dh, Bitmap.Config.ARGB_8888);
@@ -57,8 +79,6 @@ final class Widgets {
                 px = new int[dw * dh];
                 tmp = new int[dw * dh];
             }
-            self.getLocationOnScreen(a);
-            src.getLocationOnScreen(b);
             small.eraseColor(bg);
             sc.save();
             sc.scale(dw / (float) w, dh / (float) h);
@@ -66,14 +86,47 @@ final class Widgets {
             try { src.draw(sc); } catch (RuntimeException ignored) { }
             sc.restore();
             blur(dw, dh);
-            clip.reset();
-            clip.addRoundRect(rect, rad, rad, Path.Direction.CW);
             c.save();
             c.clipPath(clip);
             c.scale(lens, lens, w / 2f, h / 2f);
             dst.set(0, 0, w, h);
             c.drawBitmap(small, null, dst, bp);
             c.restore();
+        }
+
+        /** GPU blur + saturation (Android 12+). Records the source view into a RenderNode that carries the effect. */
+        private static final class GpuBlur {
+            private android.graphics.RenderNode node;
+            private int effW = -1, effH = -1;
+
+            void draw(Canvas c, View src, int[] a, int[] b, int w, int h, int bg) {
+                float sigma = Fx.dp(11f);
+                int pad = Math.round(sigma * 2.5f);
+                int nw = w + pad * 2, nh = h + pad * 2;
+                if (node == null) {
+                    node = new android.graphics.RenderNode("neonFrost");
+                    android.graphics.ColorMatrix m = new android.graphics.ColorMatrix();
+                    m.setSaturation(1.7f);
+                    android.graphics.RenderEffect blur = android.graphics.RenderEffect.createBlurEffect(sigma, sigma, Shader.TileMode.CLAMP);
+                    android.graphics.RenderEffect sat = android.graphics.RenderEffect.createColorFilterEffect(new android.graphics.ColorMatrixColorFilter(m));
+                    node.setRenderEffect(android.graphics.RenderEffect.createChainEffect(sat, blur));
+                }
+                node.setPosition(0, 0, nw, nh);
+                Canvas rc = node.beginRecording(nw, nh);
+                try {
+                    rc.drawColor(bg);
+                    // place the source so the glass' own screen rectangle (plus padding) lines up with the node
+                    rc.translate(pad + b[0] - a[0], pad + b[1] - a[1]);
+                    rc.clipRect(a[0] - b[0] - pad, a[1] - b[1] - pad, a[0] - b[0] - pad + nw, a[1] - b[1] - pad + nh);
+                    src.draw(rc);
+                } finally {
+                    node.endRecording();
+                }
+                c.save();
+                c.translate(-pad, -pad);
+                c.drawRenderNode(node);
+                c.restore();
+            }
         }
 
         private void blur(int w, int h) {
@@ -109,12 +162,18 @@ final class Widgets {
         }
     }
 
+    /** Aura-style glass tint: the palette's container colour at about 30% (like the clock's --glass), over a faint neutral lift. */
+    static int glassTint(Palette pal) {
+        int base = Fx.alpha(pal.accentContainer, pal.dark ? 0.34f : 0.40f);
+        return Fx.mix(base, pal.dark ? 0x22FFFFFF : 0x55FFFFFF, 0.35f);
+    }
+
     /** Liquid-glass body: live blur, translucent tint, top sheen and a soft glow gathering along the bottom edge. */
     static void glassFill(Canvas c, Paint p, Frost frost, View self, View src, RectF r, float rad, Palette pal) {
         frost.draw(c, self, src, r, rad, pal.bg);
         p.setStyle(Paint.Style.FILL);
         p.setShader(null);
-        p.setColor(pal.dark ? 0x66303236 : 0x73FFFFFF);
+        p.setColor(glassTint(pal));
         c.drawRoundRect(r, rad, rad, p);
         p.setShader(new LinearGradient(0, r.top, 0, r.bottom, pal.dark ? 0x2EFFFFFF : 0x70FFFFFF, 0x00000000, Shader.TileMode.CLAMP));
         c.drawRoundRect(r, rad, rad, p);
@@ -127,7 +186,8 @@ final class Widgets {
     static void glassRim(Canvas c, Paint p, RectF r, float rad, Palette pal) {
         p.setStyle(Paint.Style.STROKE);
         p.setStrokeWidth(Fx.dp(1.4f));
-        p.setShader(new LinearGradient(r.left, r.top, r.right, r.bottom, pal.rimHi, pal.rimLo, Shader.TileMode.CLAMP));
+        // hairline edge like the clock's glass: bright at the two opposite corners, clear through the middle
+        p.setShader(new LinearGradient(r.left, r.top, r.right, r.bottom, new int[]{pal.rimHi, 0x00FFFFFF, 0x00FFFFFF, Fx.mix(pal.rimLo, pal.rimHi, 0.6f)}, new float[]{0f, 0.38f, 0.66f, 1f}, Shader.TileMode.CLAMP));
         c.drawRoundRect(r, rad, rad, p);
         float in = Fx.dp(2.4f);
         RectF q = new RectF(r.left + in, r.top + in, r.right - in, r.bottom - in);
@@ -319,7 +379,7 @@ final class Widgets {
                 if (frost != null && !active) frost.draw(c, this, frostSrc, rect, r, pal.bg);
                 p.setStyle(Paint.Style.FILL);
                 p.setShader(null);
-                p.setColor(active ? pal.accentContainer : (frost != null ? (pal.dark ? 0x66303236 : 0x73FFFFFF) : pal.glass));
+                p.setColor(active ? pal.accentContainer : (frost != null ? glassTint(pal) : pal.glass));
                 c.drawRoundRect(rect, r, r, p);
                 if (!flat) {
                     p.setShader(new LinearGradient(0, rect.top, 0, rect.bottom, pal.dark ? 0x22FFFFFF : 0x55FFFFFF, 0x00000000, Shader.TileMode.CLAMP));
