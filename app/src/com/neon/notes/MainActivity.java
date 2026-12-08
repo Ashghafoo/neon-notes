@@ -16,12 +16,17 @@ import android.widget.Toast;
 
 import com.neon.notes.core.Model;
 import com.neon.notes.core.NeonFile;
+import com.neon.notes.vault.VaultAuthController;
+import com.neon.notes.vault.VaultNoteWriter;
+import com.neon.notes.vault.VaultRepository;
+import com.neon.notes.vault.VaultSession;
+import com.neon.notes.vault.VaultStorageException;
 
 import java.io.InputStream;
 import java.io.OutputStream;
 
 /** Single activity: home, editor and settings. Back uses the standard back button (predictive back is left out for now). */
-public class MainActivity extends Activity implements HomeScreen.Host, EditorScreen.Host, SettingsScreen.Host {
+public class MainActivity extends Activity implements HomeScreen.Host, EditorScreen.Host, SettingsScreen.Host, VaultScreen.Host {
     private static final int REQ_EXPORT = 7101, REQ_IMPORT = 7102;
 
     private NeonApp app;
@@ -30,6 +35,10 @@ public class MainActivity extends Activity implements HomeScreen.Host, EditorScr
     private HomeScreen home;
     private EditorScreen editor;      // full-screen editor (phone / medium tablet)
     private SettingsScreen settings;
+    private VaultScreen vaultScreen;
+    private VaultAuthController vaultAuth;
+    private VaultNoteWriter vaultWriter;
+    private boolean vaultClosePending;
     private boolean unlocked;
     private Model.Note pendingExport;
     private int pendingFormat;
@@ -60,8 +69,13 @@ public class MainActivity extends Activity implements HomeScreen.Host, EditorScr
             home.mode = b.getInt("mode", HomeScreen.ALL) == HomeScreen.TRASH ? HomeScreen.TRASH : HomeScreen.ALL;
             String id = b.getString("noteId");
             Model.Note n = id == null ? null : app.store.byId(id);
-            if (b.getBoolean("settings")) showSettings(false);
+            if (b.getBoolean("vaultOpen")) openVault();
+            else if (b.getBoolean("settings")) showSettings(false);
             else if (n != null && !n.locked && n.trashedAt == 0) openEditor(n, null, false, false);
+            if (b.getBoolean("vaultOpen") && app.retainedVaultDraft != null) {
+                NeonApp.VaultDraft draft = app.retainedVaultDraft;
+                openVaultEditor(draft.note, draft.recordId, draft.fresh, draft.writer);
+            }
         }
         handleIntent(getIntent());
     }
@@ -77,15 +91,20 @@ public class MainActivity extends Activity implements HomeScreen.Host, EditorScr
     @Override protected void onSaveInstanceState(Bundle b) {
         super.onSaveInstanceState(b);
         b.putInt("mode", home.mode);
-        if (editor != null) b.putString("noteId", editor.note.id);
+        if (editor != null && !editor.isVaultEditor()) b.putString("noteId", editor.note.id);
         b.putBoolean("settings", settings != null);
+        b.putBoolean("vaultOpen", vaultScreen != null);
+        if (editor != null && editor.isVaultEditor() && vaultWriter != null) {
+            app.retainedVaultDraft = new NeonApp.VaultDraft(editor.note, vaultWriter.recordId(), editor.fresh, vaultWriter);
+            editor.saveNow();
+        }
     }
 
     @Override protected void onResume() { super.onResume(); home.onShown(); updateBackCallback(); }
 
     // ------------------------------------------------------------------ predictive back (API 33+)
     private boolean backHasWork() {
-        if (editor != null || settings != null) return true;
+        if (editor != null || settings != null || vaultScreen != null) return true;
         return (home.pane() != null && home.pane().canConsumeBack()) || home.canConsumeBack();
     }
 
@@ -156,11 +175,16 @@ public class MainActivity extends Activity implements HomeScreen.Host, EditorScr
         saveAll();
         // locked content must not stay open once the app leaves the screen
         unlocked = false;
-        if (editor != null && editor.note.locked) closeEditorNow();
+        if (editor != null && !editor.isVaultEditor() && editor.note.locked) closeEditorNow();
         if (home.mode == HomeScreen.LOCKED) home.setMode(HomeScreen.ALL);
     }
 
-    @Override protected void onDestroy() { super.onDestroy(); home.onHidden(); }
+    @Override protected void onDestroy() {
+        super.onDestroy(); home.onHidden();
+        if (vaultScreen != null) vaultScreen.destroy();
+        if (vaultAuth != null) vaultAuth.close();
+        if (vaultWriter != null && (app.retainedVaultDraft == null || app.retainedVaultDraft.writer != vaultWriter)) vaultWriter.close();
+    }
 
     private void saveAll() {
         if (editor != null) editor.saveNow();
@@ -176,6 +200,64 @@ public class MainActivity extends Activity implements HomeScreen.Host, EditorScr
     @Override public void backStateChanged() { updateBackCallback(); }
     @Override public Activity activity() { return this; }
     @Override public EditorScreen.Host editorHost() { return this; }
+    @Override public void openVault() {
+        if (vaultScreen != null || editor != null || settings != null) return;
+        vaultAuth = new VaultAuthController(this);
+        vaultScreen = new VaultScreen(this, app, pal, vaultAuth, this);
+        stage.addView(vaultScreen, new FrameLayout.LayoutParams(-1, -1));
+        vaultScreen.requestApplyInsets();
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        updateBackCallback();
+    }
+
+    @Override public void openVaultEditor(Model.Note note, String recordId, boolean fresh) {
+        openVaultEditor(note, recordId, fresh, null);
+    }
+
+    private void openVaultEditor(Model.Note note, String recordId, boolean fresh, VaultNoteWriter retainedWriter) {
+        if (vaultScreen == null || editor != null || app.vaultSession == null || !app.vaultSession.isUnlocked()) return;
+        try {
+            String stableId = recordId == null ? VaultNoteWriter.newRecordId() : recordId;
+            vaultWriter = retainedWriter == null ? new VaultNoteWriter(app.vaultSession.repository(), stableId, fresh) : retainedWriter;
+            final VaultNoteWriter writer = vaultWriter;
+            EditorScreen.SaveHandler saves = new EditorScreen.SaveHandler() {
+                @Override public void save(Model.Note model, EditorScreen.SaveCallback callback) {
+                    writer.save(model, (ok, error) -> runOnUiThread(() -> {
+                        if (ok && vaultScreen != null && !isChangingConfigurations() && !isDestroyed()) vaultScreen.refreshNotes();
+                        callback.complete(ok);
+                    }));
+                }
+                @Override public void flush(EditorScreen.SaveCallback callback) {
+                    writer.flush((ok, error) -> runOnUiThread(() -> callback.complete(ok)));
+                }
+                @Override public void release() { writer.close(); }
+            };
+            editor = new EditorScreen(this, app, pal, note, fresh, this, saves);
+            stage.addView(editor, new FrameLayout.LayoutParams(-1, -1));
+            editor.requestApplyInsets();
+            updateBackCallback();
+        } catch (VaultStorageException e) { toast("The Vault is locked. Unlock it again to edit."); }
+    }
+
+    @Override public void lockVaultSession() {
+        VaultSession session = app.vaultSession;
+        app.vaultSession = null;
+        if (session != null) session.lock();
+        if (vaultScreen != null) vaultScreen.lockAfterSave();
+        home.refreshNav();
+    }
+
+    @Override public void closeVaultScreen() {
+        if (editor != null && editor.isVaultEditor()) { closeEditor(editor); return; }
+        VaultSession session = app.vaultSession;
+        app.vaultSession = null;
+        if (session != null) session.lock();
+        VaultScreen v = vaultScreen; vaultScreen = null;
+        if (v != null) { v.destroy(); stage.removeView(v); }
+        if (vaultAuth != null) { vaultAuth.close(); vaultAuth = null; }
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        home.refreshNav(); updateBackCallback();
+    }
 
     @Override public void authenticate(String title, final Runnable ok) {
         Auth.authenticate(this, title, new Runnable() { @Override public void run() { unlocked = true; ok.run(); } }, new Auth.Fail() {
@@ -247,6 +329,16 @@ public class MainActivity extends Activity implements HomeScreen.Host, EditorScr
 
     @Override public void closeEditor(final EditorScreen s) {
         if (s != editor || animating) return;
+        if (s.isVaultEditor()) {
+            if (vaultClosePending) return;
+            vaultClosePending = true; s.setVaultClosePending(true);
+            s.saveNow(success -> {
+                if (s != editor) return;
+                vaultClosePending = false; s.setVaultClosePending(false);
+                if (success) closeVaultEditorNow(s); else showVaultSaveFailure(s);
+            });
+            return;
+        }
         animating = true;
         s.saveNow();
         Compat.hideKeyboard(s);
@@ -270,7 +362,9 @@ public class MainActivity extends Activity implements HomeScreen.Host, EditorScr
     private void closeEditorNow() {
         EditorScreen e = editor;
         if (e == null) return;
+        if (e.isVaultEditor()) { closeEditor(e); return; }
         editor = null;
+        vaultClosePending = false;
         e.saveNow();
         e.release();
         Model.Note n = e.note;
@@ -282,6 +376,34 @@ public class MainActivity extends Activity implements HomeScreen.Host, EditorScr
         if (e.fresh && n.pages.size() == 1 && n.isEmpty()) app.store.deleteForever(n);
         app.store.flush();
         home.rebuildList(true);
+    }
+
+    private void closeVaultEditorNow(EditorScreen e) {
+        if (e != editor) return;
+        editor = null;
+        vaultClosePending = false;
+        e.release();
+        stage.removeView(e);
+        if (app.retainedVaultDraft != null && app.retainedVaultDraft.writer == vaultWriter) app.retainedVaultDraft = null;
+        vaultWriter = null;
+        if (vaultScreen != null) vaultScreen.refreshNotes();
+        updateBackCallback();
+    }
+
+    private void showVaultSaveFailure(final EditorScreen e) {
+        if (isFinishing() || e != editor) return;
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Vault note was not saved")
+                .setMessage("Your edits are still open. Retry saving or keep editing; the Vault will stay unlocked.")
+                .setNegativeButton("Keep editing", (dialog, which) -> dialog.dismiss())
+                .setPositiveButton("Retry", (dialog, which) -> {
+                    if (vaultClosePending) return;
+                    vaultClosePending = true; e.setVaultClosePending(true);
+                    e.saveNow(success -> {
+                        vaultClosePending = false; e.setVaultClosePending(false);
+                        if (success) closeVaultEditorNow(e); else showVaultSaveFailure(e);
+                    });
+                }).show();
     }
 
     private void showSettings(boolean animate) {
@@ -323,6 +445,7 @@ public class MainActivity extends Activity implements HomeScreen.Host, EditorScr
             closeEditor(editor);
             return;
         }
+        if (vaultScreen != null) { vaultScreen.handleBack(); return; }
         if (settings != null) { closeSettings(); return; }
         if (home.pane() != null && home.pane().handleBack()) return;
         if (home.handleBack()) return;

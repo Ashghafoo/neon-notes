@@ -43,6 +43,7 @@ final class HomeScreen extends FrameLayout implements Store.Listener {
     interface Host {
         void openNote(Model.Note n, RectF origin, boolean fresh);
         void openSettings();
+        void openVault();
         void authenticate(String title, Runnable ok);
         boolean unlocked();
         boolean canLock();
@@ -647,6 +648,7 @@ final class HomeScreen extends FrameLayout implements Store.Listener {
         void refresh() {
             items.removeAllViews();
             add(Icons.NOTES, "All Notes", home.app.store.countAll(), HomeScreen.ALL, false);
+            addVault();
             add(Icons.LOCK, "Locked Notes", home.app.store.countLocked(), HomeScreen.LOCKED, false);
             add(Icons.TRASH, "Trash Bin", home.app.store.countTrash(), HomeScreen.TRASH, false);
             View d = new View(getContext());
@@ -655,6 +657,30 @@ final class HomeScreen extends FrameLayout implements Store.Listener {
             dl.setMargins(Fx.dpi(20), Fx.dpi(10), Fx.dpi(20), Fx.dpi(10));
             items.addView(d, dl);
             add(Icons.SETTINGS, "Settings", -1, -1, true);
+        }
+
+        private void addVault() {
+            final Context c = getContext();
+            final Palette pal = home.pal;
+            final boolean unlocked = home.app.vaultSession != null && home.app.vaultSession.isUnlocked();
+            LinearLayout r = new LinearLayout(c);
+            r.setOrientation(compact ? VERTICAL : HORIZONTAL);
+            r.setGravity(compact ? Gravity.CENTER : Gravity.CENTER_VERTICAL);
+            r.setBackground(Widgets.round(0x00000000, 28));
+            r.setPadding(Fx.dpi(compact ? 4 : 18), Fx.dpi(compact ? 10 : 6), Fx.dpi(compact ? 4 : 18), Fx.dpi(compact ? 10 : 6));
+            Widgets.GlassButton g = new Widgets.GlassButton(c, pal, unlocked ? Icons.UNLOCK : Icons.LOCK, 44).flat();
+            g.setClickable(false); g.setActive(unlocked); r.addView(g);
+            if (compact) r.addView(Widgets.text(c, "Vault", 11, pal.muted, Fx.medium));
+            else {
+                TextView label = Widgets.text(c, "Vault", 18, pal.text, Fx.medium);
+                LayoutParams lp = new LayoutParams(0, -2, 1f); lp.leftMargin = Fx.dpi(8); r.addView(label, lp);
+                r.addView(Widgets.text(c, unlocked ? "Unlocked" : "Locked", 12, unlocked ? pal.accent : pal.muted, Fx.medium));
+            }
+            LayoutParams lp = new LayoutParams(-1, -2);
+            lp.setMargins(Fx.dpi(compact ? 8 : 12), Fx.dpi(2), Fx.dpi(compact ? 8 : 12), Fx.dpi(2));
+            r.setClickable(true); Widgets.press(r);
+            r.setOnClickListener(v -> { home.closeDrawer(); home.host.openVault(); });
+            items.addView(r, lp);
         }
 
         private void add(int icon, String label, int count, final int mode, final boolean settings) {

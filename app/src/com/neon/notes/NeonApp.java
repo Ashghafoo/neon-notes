@@ -4,6 +4,9 @@ import android.app.Application;
 import android.content.Context;
 
 import com.neon.notes.core.Recognizer;
+import com.neon.notes.core.Model;
+import com.neon.notes.vault.VaultNoteWriter;
+import com.neon.notes.vault.VaultSession;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
@@ -11,6 +14,20 @@ import java.io.InputStream;
 public class NeonApp extends Application {
     Prefs prefs;
     Store store;
+    /** Process-memory session owner; never serialized to preferences or disk. */
+    VaultSession vaultSession;
+    /** Transient editor handoff across Activity recreation; never written to saved state or disk. */
+    VaultDraft retainedVaultDraft;
+
+    static final class VaultDraft {
+        final Model.Note note;
+        final String recordId;
+        final boolean fresh;
+        final VaultNoteWriter writer;
+        VaultDraft(Model.Note note, String recordId, boolean fresh, VaultNoteWriter writer) {
+            this.note=note; this.recordId=recordId; this.fresh=fresh; this.writer=writer;
+        }
+    }
     private Recognizer recognizer;
 
     static NeonApp of(Context c) { return (NeonApp) c.getApplicationContext(); }

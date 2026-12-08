@@ -33,11 +33,16 @@ final class EditorPanels {
         LinearLayout icons = s.iconRow();
         s.icon(icons, Icons.STAR, ed.note.favorite, true, ed.note.favorite ? "Remove from favourites" : "Add to favourites", new Runnable() { @Override public void run() { ed.toggleFavorite(); } });
         s.icon(icons, ed.currentPageLocked() ? Icons.UNLOCK : Icons.LOCK, ed.currentPageLocked(), false, ed.currentPageLocked() ? "Unlock page" : "Lock page", new Runnable() { @Override public void run() { ed.toggleLock(); } });
-        s.icon(icons, Icons.SAVE, false, false, "Save as .neon, Word, PDF or text", new Runnable() { @Override public void run() { saveAs(ed); } });
+        if (ed.isVaultEditor()) {
+            s.row("Save now", "Encrypted in the Vault", new Runnable() { @Override public void run() { ed.saveNow(); } });
+        } else {
+            s.icon(icons, Icons.SAVE, false, false, "Save as .neon, Word, PDF or text", new Runnable() { @Override public void run() { saveAs(ed); } });
+        }
         s.show();
     }
 
     static void saveAs(final EditorScreen ed) {
+        if (ed.isVaultEditor()) return;
         ed.saveNow();
         final Sheets.Sheet s = Sheets.sheet(ed.getContext(), ed.pal, "Save as");
         s.row(Icons.FILE, ".neon", "Native format. Keeps pages, ink and math so you can keep editing in neon Notes", fmt(ed, 0), false);

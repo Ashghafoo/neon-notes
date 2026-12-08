@@ -30,6 +30,13 @@ import java.util.Map;
 
 /** The notebook workspace: pages with text, ink and always-on math, plus the command bar and pen tools. */
 final class EditorScreen extends FrameLayout implements DrawingView.Host, EditorText.Listener {
+    interface SaveCallback { void complete(boolean success); }
+    interface SaveHandler {
+        void save(Model.Note note, SaveCallback callback);
+        void flush(SaveCallback callback);
+        void release();
+    }
+
     interface Host {
         void closeEditor(EditorScreen s);
         void setFullscreen(boolean on);
@@ -45,6 +52,7 @@ final class EditorScreen extends FrameLayout implements DrawingView.Host, Editor
     final Palette pal;
     final Model.Note note;
     final boolean fresh;
+    private final SaveHandler saveHandler;
     final DrawingView.Tool drawTool = new DrawingView.Tool();
     final List<PageView> pages = new ArrayList<>();
     final Handler main = new Handler(Looper.getMainLooper());
@@ -52,6 +60,7 @@ final class EditorScreen extends FrameLayout implements DrawingView.Host, Editor
     private final ArrayList<Cmd> undo = new ArrayList<>(), redo = new ArrayList<>();
     private final Map<String, EditorText.Snap> lastSnap = new HashMap<>();
     private final Runnable commitRun = new Runnable() { @Override public void run() { commitAll(); } };
+    private final Runnable vaultSaveRun = new Runnable() { @Override public void run() { saveNow(); } };
 
     final ScrollView vs;
     private SnapHScroll hs;
@@ -63,6 +72,7 @@ final class EditorScreen extends FrameLayout implements DrawingView.Host, Editor
     private final Widgets.EliteButton elite;
     private final Widgets.GlassButton back, book, addPage, menu, fav, lock, save, exitFull, undoBtn, redoBtn, boldBtn, italicBtn, underBtn, strikeBtn, bulletBtn, alignBtn, penBtn;
     private final TextView pageIndicator;
+    private TextView vaultSaveStatus;
     private final LinearLayout searchBar;
     private EditText searchField;
     private TextView searchCount;
@@ -75,8 +85,12 @@ final class EditorScreen extends FrameLayout implements DrawingView.Host, Editor
     private EditorText activeEditor;
 
     EditorScreen(Context c, NeonApp app, Palette pal, Model.Note note, boolean fresh, Host host) {
+        this(c, app, pal, note, fresh, host, null);
+    }
+
+    EditorScreen(Context c, NeonApp app, Palette pal, Model.Note note, boolean fresh, Host host, SaveHandler saveHandler) {
         super(c);
-        this.app = app; this.pal = pal; this.note = note; this.fresh = fresh; this.host = host;
+        this.app = app; this.pal = pal; this.note = note; this.fresh = fresh; this.host = host; this.saveHandler = saveHandler;
         setBackgroundColor(pal.bg);
         drawTool.tool = app.prefs.penTool(); drawTool.color = app.prefs.penColor(); drawTool.size = app.prefs.penSize();
         if (drawTool.tool == Model.TOOL_ERASER) drawTool.tool = Model.TOOL_PEN;
@@ -113,6 +127,11 @@ final class EditorScreen extends FrameLayout implements DrawingView.Host, Editor
         titleField.setText(note.name == null ? "" : note.name);
         LinearLayout.LayoutParams tfl = new LinearLayout.LayoutParams(0, Fx.dpi(48), 1f);
         topBar.addView(titleField, tfl);
+        if (saveHandler != null) {
+            vaultSaveStatus = Widgets.text(c, "Saved", 11.5f, pal.muted, Fx.medium);
+            vaultSaveStatus.setContentDescription("Vault save status");
+            topBar.addView(vaultSaveStatus);
+        }
         topBar.addView(book);
         topBar.addView(gap(c, 10));
         topBar.addView(addPage);
@@ -186,7 +205,7 @@ final class EditorScreen extends FrameLayout implements DrawingView.Host, Editor
                 return w;
             }
         });
-        app.store.setSyncer(note.id, new Runnable() { @Override public void run() { syncToModel(); } });
+        if (saveHandler == null) app.store.setSyncer(note.id, new Runnable() { @Override public void run() { syncToModel(); } });
         // everything except the background lives in one group so the open/close transition can fade the content separately
         List<View> kids = new ArrayList<>();
         for (int i = 0; i < getChildCount(); i++) kids.add(getChildAt(i));
@@ -209,6 +228,7 @@ final class EditorScreen extends FrameLayout implements DrawingView.Host, Editor
     }
 
     private FrameLayout body;
+    private View vaultSaveBlocker;
 
     /** Used by the container transform: content fades in after the surface has started to grow. */
     void setContentAlpha(float a) { if (body != null) body.setAlpha(a); }
@@ -435,7 +455,8 @@ final class EditorScreen extends FrameLayout implements DrawingView.Host, Editor
         dirty = true;
         main.removeCallbacks(commitRun);
         main.postDelayed(commitRun, 600);
-        app.store.changed(note);
+        if (saveHandler == null) app.store.changed(note);
+        else scheduleVaultSave();
         onCursorChanged(t);
     }
 
@@ -477,27 +498,76 @@ final class EditorScreen extends FrameLayout implements DrawingView.Host, Editor
 
     void changed() {
         dirty = true;
-        app.store.changed(note);
+        if (saveHandler == null) app.store.changed(note);
+        else scheduleVaultSave();
         updateUndoButtons();
+    }
+
+    private void scheduleVaultSave() {
+        main.removeCallbacks(vaultSaveRun);
+        if (vaultSaveStatus != null) { vaultSaveStatus.setText("Unsaved"); vaultSaveStatus.setTextColor(pal.muted); }
+        main.postDelayed(vaultSaveRun, 650);
+    }
+
+    boolean isVaultEditor() { return saveHandler != null; }
+
+    void setVaultClosePending(boolean pending) {
+        if (saveHandler == null || pending == (vaultSaveBlocker != null)) return;
+        if (!pending) { removeView(vaultSaveBlocker); vaultSaveBlocker = null; return; }
+        FrameLayout overlay = new FrameLayout(getContext());
+        overlay.setBackgroundColor(pal.scrim); overlay.setClickable(true); overlay.setFocusable(true);
+        TextView message = Widgets.text(getContext(), "Saving Vault note…", 15, 0xFFFFFFFF, Fx.semibold);
+        message.setGravity(Gravity.CENTER);
+        overlay.addView(message, new FrameLayout.LayoutParams(-1, -1));
+        vaultSaveBlocker = overlay; addView(overlay, new LayoutParams(-1, -1));
     }
 
     void syncToModel() { for (PageView p : pages) p.syncToModel(); }
 
     /** Called when the app leaves the foreground or the editor closes. */
     void saveNow() {
+        saveNow(null);
+    }
+
+    void saveNow(final SaveCallback callback) {
         commitAll();
-        if (dirty) { syncToModel(); app.store.changed(note); dirty = false; }
+        main.removeCallbacks(vaultSaveRun);
+        if (dirty) syncToModel();
+        if (saveHandler != null) {
+            if (!dirty) { saveHandler.flush(callback == null ? new SaveCallback() { @Override public void complete(boolean success) { } } : callback); return; }
+            dirty = false;
+            note.modified = System.currentTimeMillis();
+            if (vaultSaveStatus != null) { vaultSaveStatus.setText("Saving…"); vaultSaveStatus.setTextColor(pal.muted); }
+            saveHandler.save(note, new SaveCallback() {
+                @Override public void complete(boolean success) {
+                    if (vaultSaveStatus != null) {
+                        boolean current = success && !dirty;
+                        vaultSaveStatus.setText(!success ? "Save failed" : current ? "Saved" : "Unsaved");
+                        vaultSaveStatus.setTextColor(!success ? pal.danger : current ? pal.accent : pal.muted);
+                    }
+                    if (!success) dirty = true;
+                    if (callback != null) callback.complete(success);
+                }
+            });
+            return;
+        }
+        if (dirty) { app.store.changed(note); dirty = false; }
+        if (callback != null) callback.complete(true);
     }
 
     /** Leaves a blank title as "Unnamed note", numbering further unnamed notes (Unnamed note 2, 3, ...). */
     void finalizeTitle() {
+        if (saveHandler != null) return;
         if (note.name != null && !note.name.trim().isEmpty()) return;
         if (fresh && note.pages.size() == 1 && note.isEmpty()) return;
         note.name = app.store.nextUnnamed(note);
         app.store.changed(note);
     }
 
-    void release() { finalizeTitle(); main.removeCallbacksAndMessages(null); app.store.setSyncer(note.id, null); }
+    void release() {
+        finalizeTitle(); main.removeCallbacksAndMessages(null);
+        if (saveHandler == null) app.store.setSyncer(note.id, null); else saveHandler.release();
+    }
 
     // ------------------------------------------------------------------ undo / redo
     void commitAll() {

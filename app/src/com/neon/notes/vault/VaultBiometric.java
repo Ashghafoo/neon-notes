@@ -1,6 +1,7 @@
 package com.neon.notes.vault;
 
 import android.app.Activity;
+import android.annotation.TargetApi;
 import android.content.Context;
 import android.hardware.biometrics.BiometricManager;
 import android.hardware.biometrics.BiometricPrompt;
@@ -42,7 +43,7 @@ public final class VaultBiometric {
     private static final String ALIAS_PREFIX = "neon.vault.bio.";
     private static final int ALIAS_RANDOM_BYTES = 16;
     private static final Pattern ALIAS_PATTERN = Pattern.compile("[A-Za-z0-9._-]{1,64}");
-    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static volatile Handler mainHandler;
 
     private VaultBiometric() { }
 
@@ -52,6 +53,21 @@ public final class VaultBiometric {
         LOCKED_OUT_PERMANENT, KEY_INVALIDATED, KEY_NOT_FOUND,
         AUTH_FAILED, UNSUPPORTED_SECURITY_LEVEL, CRYPTO_UNAVAILABLE,
         INVALID_STATE, PROMPT_ERROR
+    }
+
+    /** Advisory, non-authenticating result used to decide whether the UI should offer biometric unlock. */
+    public enum Availability {
+        AVAILABLE,
+        NOT_CONFIGURED,
+        INVALID_METADATA,
+        NO_HARDWARE,
+        NO_ENROLLED_BIOMETRICS,
+        KEY_MISSING,
+        KEY_INVALIDATED,
+        UNSUPPORTED_SECURITY_LEVEL,
+        STRONG_AVAILABILITY_UNVERIFIABLE,
+        TEMPORARILY_UNAVAILABLE,
+        CHECK_FAILED
     }
 
     public static final class Failure {
@@ -171,6 +187,121 @@ public final class VaultBiometric {
                 return new HeaderUpdate(header.withoutBiometric(), alias, null);
             } finally { key.close(); }
         } finally { authorization.close(); }
+    }
+
+    /**
+     * Performs a noninteractive and advisory preflight. It never launches a prompt, authenticates,
+     * calls doFinal, changes the Header, or creates/deletes a Keystore key. UI code should display
+     * its biometric action only for AVAILABLE, and must still handle every failure from a later
+     * CryptoObject operation because availability can change immediately after this check.
+     *
+     * Call from a worker thread. Cipher initialization is used only to detect a missing or
+     * permanently invalidated per-operation key. The initialized Cipher is discarded without use.
+     */
+    public static Availability preflight(Activity activity, Header header) {
+        return preflightForTests(activity, header, new AndroidPreflightBackend());
+    }
+
+    interface PreflightBackend {
+        Availability checkKey(String alias, byte[] blob);
+        Availability checkAuthenticators(Activity activity, int apiLevel);
+        int apiLevel();
+    }
+
+    static Availability preflightForTests(Activity activity, Header header, PreflightBackend backend) {
+        if (header == null || backend == null) return Availability.INVALID_METADATA;
+        if (!header.hasBiometric()) return Availability.NOT_CONFIGURED;
+        String alias = header.biometricAlias();
+        byte[] blob = header.biometricBlob();
+        BiometricBlob parsed;
+        try {
+            if (alias == null || !ALIAS_PATTERN.matcher(alias).matches()) return Availability.INVALID_METADATA;
+            parsed = VaultCrypto.parseBiometricBlob(blob);
+            if (parsed == null) return Availability.INVALID_METADATA;
+        } catch (VaultException | RuntimeException e) {
+            return Availability.INVALID_METADATA;
+        } finally {
+            if (blob != null) Arrays.fill(blob, (byte) 0);
+        }
+        Availability key = backend.checkKey(alias, header.biometricBlob());
+        if (key != Availability.AVAILABLE) return key;
+        try { return backend.checkAuthenticators(activity, backend.apiLevel()); }
+        catch (Throwable e) { return Availability.CHECK_FAILED; }
+    }
+
+    private static final class AndroidPreflightBackend implements PreflightBackend {
+        @Override public int apiLevel() { return Build.VERSION.SDK_INT; }
+
+        @Override public Availability checkKey(String alias, byte[] blob) {
+            try {
+                BiometricBlob parsed = VaultCrypto.parseBiometricBlob(blob);
+                SecretKey key = loadHardwareKey(alias);
+                Cipher check = Cipher.getInstance(TRANSFORMATION);
+                check.init(Cipher.DECRYPT_MODE, key, parsed.gcmSpec());
+                return Availability.AVAILABLE;
+            } catch (Throwable e) {
+                return availabilityForKeyFailure(e);
+            } finally {
+                if (blob != null) Arrays.fill(blob, (byte) 0);
+            }
+        }
+
+        @Override @TargetApi(29) public Availability checkAuthenticators(Activity activity, int apiLevel) {
+            if (activity == null || activity.isFinishing() || activity.isDestroyed()) return Availability.CHECK_FAILED;
+            if (apiLevel <= 28) {
+                // FingerprintManager is the only public noninteractive query on API 26–28.
+                // For API 28 devices without an enrolled fingerprint we cannot safely infer
+                // strong face/iris availability without showing a prompt, so fail closed.
+                try {
+                    FingerprintManager manager = activity.getSystemService(FingerprintManager.class);
+                    if (manager == null || !manager.isHardwareDetected()) return apiLevel <= 27
+                            ? Availability.NO_HARDWARE : Availability.STRONG_AVAILABILITY_UNVERIFIABLE;
+                    return manager.hasEnrolledFingerprints()
+                            ? Availability.AVAILABLE : (apiLevel <= 27
+                                ? Availability.NO_ENROLLED_BIOMETRICS
+                                : Availability.STRONG_AVAILABILITY_UNVERIFIABLE);
+                } catch (SecurityException e) { return Availability.CHECK_FAILED; }
+            }
+            try {
+                BiometricManager manager = activity.getSystemService(BiometricManager.class);
+                if (manager == null) return Availability.NO_HARDWARE;
+                final int status;
+                if (apiLevel >= 30) status = strongBiometricStatus(manager);
+                else status = manager.canAuthenticate(); // API 29 reports general biometric readiness.
+                if (status == BiometricManager.BIOMETRIC_SUCCESS) return Availability.AVAILABLE;
+                if (status == BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE) return Availability.NO_HARDWARE;
+                if (status == BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED) return Availability.NO_ENROLLED_BIOMETRICS;
+                return Availability.TEMPORARILY_UNAVAILABLE;
+            } catch (SecurityException e) { return Availability.CHECK_FAILED; }
+            catch (RuntimeException e) { return Availability.TEMPORARILY_UNAVAILABLE; }
+        }
+
+        @TargetApi(30)
+        private static int strongBiometricStatus(BiometricManager manager) {
+            return manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG);
+        }
+    }
+
+    private static Availability availabilityForKeyFailure(Throwable error) {
+        Throwable current = error;
+        while (current != null) {
+            if (current instanceof KeyPermanentlyInvalidatedException) return Availability.KEY_INVALIDATED;
+            if (current instanceof MissingKeyException || current instanceof java.security.UnrecoverableKeyException) return Availability.KEY_MISSING;
+            if (current instanceof UnsupportedSecurityException) return Availability.UNSUPPORTED_SECURITY_LEVEL;
+            current = current.getCause();
+        }
+        return Availability.CHECK_FAILED;
+    }
+
+    private static void postToMain(Runnable task) {
+        Handler handler = mainHandler;
+        if (handler == null) {
+            synchronized (VaultBiometric.class) {
+                handler = mainHandler;
+                if (handler == null) mainHandler = handler = new Handler(Looper.getMainLooper());
+            }
+        }
+        handler.post(task);
     }
 
     private static final class EnrollmentOperation extends Operation<HeaderUpdate> {
@@ -350,7 +481,7 @@ public final class VaultBiometric {
             }
             complete = true;
             cleanup();
-            MAIN.post(() -> {
+            postToMain(() -> {
                 if (callback == null) {
                     closeResult(value);
                     if (value instanceof HeaderUpdate) {
@@ -373,11 +504,11 @@ public final class VaultBiometric {
             complete = true;
             cleanupOnFailure(); cleanup();
             Failure failure = new Failure(reason, cause);
-            MAIN.post(() -> { if (callback != null) callback.onFailure(failure); });
+            postToMain(() -> { if (callback != null) callback.onFailure(failure); });
         }
 
         private void notifyAttemptFailed() {
-            MAIN.post(() -> { if (!complete && callback != null) callback.onAuthenticationAttemptFailed(); });
+            postToMain(() -> { if (!complete && callback != null) callback.onAuthenticationAttemptFailed(); });
         }
 
         private static void closeResult(Object value) {
