@@ -93,6 +93,15 @@ public final class VaultRepository implements AutoCloseable {
         finally { wipe(payload); }
     }
 
+    /** Loads a note that is in Vault Trash (read-only, for the Trash list). */
+    public synchronized Model.Note loadTrashed(String opaqueRecordId) throws VaultStorageException {
+        requireOpen();
+        requireUnlocked();
+        byte[] payload = store.loadTrashedNote(opaqueRecordId);
+        try { return decode(payload, opaqueRecordId); }
+        finally { wipe(payload); }
+    }
+
     /** Updates an existing active record without permitting its logical Model.Note ID to change. */
     public synchronized void update(String opaqueRecordId, Model.Note note) throws VaultStorageException {
         requireOpen();

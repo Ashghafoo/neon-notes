@@ -258,9 +258,12 @@ public final class VaultStoreTest {
         check(store.listTrashIds().equals(Arrays.asList(id)), "trash list exposes opaque id only");
         expect(store, VaultStorageException.Kind.NOTE_NOT_FOUND,
                 () -> store.loadNote(id), "trashed note is absent from active load");
+        check(Arrays.equals(payload, store.loadTrashedNote(id)), "trashed note can be loaded for the Trash list");
         store.restoreFromTrash(id);
         check(!Arrays.equals(trashedRecord, Files.readAllBytes(activeFile.toPath())), "restore updates encrypted status");
         check(Arrays.equals(payload, store.loadNote(id)), "restore preserves identity and content");
+        expect(store, VaultStorageException.Kind.NOTE_NOT_FOUND,
+                () -> store.loadTrashedNote(id), "restored note is absent from trash load");
 
         VaultStore crashMoveBefore = new VaultStore(vaultDir, (stage, target, temporary) -> {
             if (stage == VaultStore.CommitStage.BEFORE_ATOMIC_MOVE && target.equals(activeFile)) {

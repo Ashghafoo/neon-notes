@@ -342,7 +342,7 @@ final class VaultScreen extends FrameLayout {
             try {
                 VaultRepository repository = session.repository();
                 List<String> ids = trash ? repository.listTrashIds() : repository.listNoteIds();
-                for (String id : ids) { Model.Note note = repository.load(id); result.add(new NoteRow(id, note)); }
+                for (String id : ids) { Model.Note note = trash ? repository.loadTrashed(id) : repository.load(id); result.add(new NoteRow(id, note)); }
             } catch (Exception e) { error = messageFor(e); }
             final String problem = error;
             main.post(() -> {
@@ -534,7 +534,7 @@ final class VaultScreen extends FrameLayout {
             try { VaultRepository repository=session.repository(); if(delete) repository.permanentlyDelete(id); else repository.restoreFromTrash(id); }
             catch(Exception e){error=messageFor(e);}
             final String problem=error;
-            main.post(() -> { if(problem!=null)setStatus(problem); else refreshNotes(); });
+            main.post(() -> { if (disposed || isFinishing() || app.vaultSession != session) return; if(problem!=null)setStatus(problem); else refreshNotes(); });
         });
     }
 

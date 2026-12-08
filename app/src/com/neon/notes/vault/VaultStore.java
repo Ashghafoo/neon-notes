@@ -244,6 +244,26 @@ public final class VaultStore implements AutoCloseable {
         }
     }
 
+    /** Decrypts and returns a copy of a note that is currently in encrypted trash. */
+    public byte[] loadTrashedNote(String noteId) throws VaultStorageException {
+        synchronized (this) {
+            requireUnlocked();
+            synchronized (PROCESS_LOCK) {
+                ensureReady();
+                String id = validateId(noteId);
+                File file = noteFile(recordsDirectory, id);
+                if (!existsNoFollow(file)) throw error(VaultStorageException.Kind.NOTE_NOT_FOUND, "Note does not exist");
+                requireRegularFile(file, VaultStorageException.Kind.RECORD_CORRUPT);
+                RecordData record = decryptRecord(id, file);
+                if (!record.trashed) {
+                    wipe(record.payload);
+                    throw error(VaultStorageException.Kind.NOTE_NOT_FOUND, "Note is not in trash");
+                }
+                return record.payload;
+            }
+        }
+    }
+
     /** Lists only opaque active note identifiers; never reads or returns note content. */
     public List<String> listNoteIds() throws VaultStorageException {
         synchronized (this) {
