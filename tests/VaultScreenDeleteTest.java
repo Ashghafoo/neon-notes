@@ -31,7 +31,7 @@ public final class VaultScreenDeleteTest {
 
     private static void sourceRoutesBothEntryPoints(String screenPath) throws Exception {
         String screen = new String(Files.readAllBytes(Paths.get(screenPath)), StandardCharsets.UTF_8);
-        check("Vault home exposes Move to Trash action", screen.contains("action(\"Move to Trash\", false)"));
+        check("Vault home exposes Move to Trash action", screen.contains("desc(\"Move to Trash\")"));
         check("button routes through Vault trash handler", screen.contains("moveToTrash.setOnClickListener(v -> moveNoteToTrashFromButton(row.id))"));
         check("left swipe calls Vault trash handler directly", screen.contains("moveNoteToTrashFromSwipe(noteId);")
                 && !screen.contains("withEndAction(() -> moveNoteToTrashFromSwipe(noteId))"));

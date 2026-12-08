@@ -1,16 +1,18 @@
 package com.neon.notes;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.text.Editable;
 import android.text.InputFilter;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.text.format.DateUtils;
 import android.text.method.PasswordTransformationMethod;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -33,8 +35,9 @@ import com.neon.notes.vault.VaultRepository;
 import com.neon.notes.vault.VaultSession;
 import com.neon.notes.vault.VaultStorageException;
 
-import java.text.DateFormat;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
@@ -60,13 +63,18 @@ final class VaultScreen extends FrameLayout {
     private final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
     private final LinearLayout shell;
     private final LinearLayout body;
+    private final TextView barTitle;
+    private final LinearLayout barActions;
+    private final ScrollView scroll;
+    private final Widgets.GlassButton fab;
+    private int insetBottom;
     private Header header;
     private Page page = Page.LOADING;
     private VaultBiometric.Availability bioAvailability;
     private EditText password, confirmation, search;
     private TextView bioButton, status;
-    private LinearLayout securityPanel;
-    private TextView securityToggle;
+    private Sheets.Sheet securitySheet, formSheet;
+    private boolean listLoaded;
     private final List<NoteRow> loaded = new ArrayList<>();
     private volatile boolean disposed;
 
@@ -76,24 +84,74 @@ final class VaultScreen extends FrameLayout {
         setBackgroundColor(pal.bg);
         setFocusableInTouchMode(true);
         shell = new LinearLayout(activity); shell.setOrientation(LinearLayout.VERTICAL);
-        shell.setPadding(Fx.dpi(18), Fx.dpi(8), Fx.dpi(18), Fx.dpi(16));
+        shell.setPadding(Fx.dpi(16), Fx.dpi(10), Fx.dpi(16), 0);
         addView(shell, new LayoutParams(-1, -1));
+        // top bar: glass back button, page title, and (on the notes page) trash / lock / security actions
         LinearLayout bar = new LinearLayout(activity); bar.setGravity(Gravity.CENTER_VERTICAL);
-        TextView back = action("‹", false); back.setContentDescription("Close Vault");
-        back.setOnClickListener(v -> host.closeVaultScreen());
-        bar.addView(back, new LinearLayout.LayoutParams(Fx.dpi(44), Fx.dpi(44)));
-        TextView mark = text("▣", 20, pal.accent, Fx.semibold);
-        LinearLayout.LayoutParams ml = new LinearLayout.LayoutParams(Fx.dpi(28), -2); ml.leftMargin = Fx.dpi(6); bar.addView(mark, ml);
-        TextView title = text("Vault", 22, pal.text, Fx.semibold);
-        LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(0, -2, 1f); tl.leftMargin = Fx.dpi(8); bar.addView(title, tl);
+        Widgets.GlassButton back = new Widgets.GlassButton(activity, pal, Icons.BACK, 52).flat().desc("Back");
+        back.setOnClickListener(v -> handleBack());
+        bar.addView(back);
+        barTitle = Widgets.text(activity, "Vault", 26, pal.text, Fx.semibold);
+        LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(0, -2, 1f); tl.leftMargin = Fx.dpi(10); bar.addView(barTitle, tl);
+        barActions = new LinearLayout(activity); barActions.setGravity(Gravity.CENTER_VERTICAL);
+        bar.addView(barActions);
         shell.addView(bar);
-        View line = new View(activity); line.setBackgroundColor(pal.divider);
-        LinearLayout.LayoutParams ll = new LinearLayout.LayoutParams(-1, Fx.dpi(1)); ll.topMargin = Fx.dpi(5); ll.bottomMargin = Fx.dpi(8); shell.addView(line, ll);
-        ScrollView scroll = new ScrollView(activity); scroll.setFillViewport(true); scroll.setClipToPadding(false);
-        body = new LinearLayout(activity); body.setOrientation(LinearLayout.VERTICAL); body.setPadding(Fx.dpi(3), Fx.dpi(14), Fx.dpi(3), Fx.dpi(24));
-        scroll.addView(body, new ScrollView.LayoutParams(-1, -2)); shell.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+        scroll = new ScrollView(activity); scroll.setFillViewport(true); scroll.setClipToPadding(false); scroll.setVerticalScrollBarEnabled(false);
+        body = new LinearLayout(activity); body.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(body, new ScrollView.LayoutParams(-1, -2));
+        shell.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+        // floating "new note" glass button, same control as the compose button on the main notes screen
+        fab = new Widgets.GlassButton(activity, pal, Icons.COMPOSE, 68).desc("New note").frosted(scroll);
+        fab.setOnClickListener(v -> newNote());
+        LayoutParams fl = new LayoutParams(Fx.dpi(68), Fx.dpi(68), Gravity.BOTTOM | Gravity.END);
+        fl.rightMargin = Fx.dpi(18); fl.bottomMargin = Fx.dpi(18);
+        fab.setVisibility(GONE);
+        addView(fab, fl);
+        setOnApplyWindowInsetsListener((v, w) -> {
+            int[] i = Compat.insets(w);
+            int widthDp = getResources().getConfiguration().screenWidthDp;
+            int side = Math.max(Fx.dpi(16), (Fx.dpi(widthDp) - Fx.dpi(640)) / 2);   // keep content in a readable column on tablets
+            shell.setPadding(i[0] + side, i[1] + Fx.dpi(10), i[2] + side, 0);
+            LayoutParams f = (LayoutParams) fab.getLayoutParams();
+            f.rightMargin = i[2] + side; f.bottomMargin = i[3] + Fx.dpi(18);
+            fab.setLayoutParams(f);
+            insetBottom = i[3];
+            applyBodyPadding();
+            return w;
+        });
         showLoading("Checking Vault…");
         inspectVault();
+    }
+
+    /** Clears the page body and sets up the top bar, floating button and padding for the current page. */
+    private void resetBody() {
+        body.removeAllViews();
+        boolean home = page == Page.HOME;
+        barTitle.setText(page == Page.TRASH ? "Trash" : "Vault");
+        barActions.removeAllViews();
+        if (home) {
+            addBarAction(Icons.TRASH, "Vault trash", false, () -> { page = Page.TRASH; renderTrash(); refreshNotes(); });
+            addBarAction(Icons.UNLOCK, "Lock Vault", true, () -> host.lockVaultSession());
+            addBarAction(Icons.SETTINGS, "Vault security", false, () -> openSecuritySheet());
+        }
+        fab.setVisibility(home ? VISIBLE : GONE);
+        applyBodyPadding();
+    }
+
+    private void applyBodyPadding() {
+        boolean home = page == Page.HOME;
+        body.setPadding(0, Fx.dpi(home ? 12 : 22), 0, Fx.dpi(home ? 120 : 32) + insetBottom);
+    }
+
+    private void addBarAction(int icon, String description, boolean active, Runnable click) {
+        Widgets.GlassButton g = new Widgets.GlassButton(activity, pal, icon, 48).flat().desc(description);
+        g.setActive(active);
+        g.setOnClickListener(v -> click.run());
+        barActions.addView(g, new LinearLayout.LayoutParams(Fx.dpi(48), Fx.dpi(48)));
+    }
+
+    private void newNote() {
+        Model.Note note = new Model.Note(); note.category = "Vault"; host.openVaultEditor(note, null, true);
     }
 
     private void inspectVault() {
@@ -117,12 +175,12 @@ final class VaultScreen extends FrameLayout {
     private boolean isFinishing() { return activity.isFinishing() || activity.isDestroyed(); }
 
     private void showLoading(String message) {
-        body.removeAllViews(); addHeading("Vault", "Your private notes stay encrypted on this device.");
-        TextView t = text(message, 15, pal.muted, Fx.regular); body.addView(t);
+        resetBody(); addHeading("Vault", "Your private notes stay encrypted on this device.");
+        TextView t = text(message, 15, pal.muted, Fx.regular); t.setGravity(Gravity.CENTER); body.addView(t, new LinearLayout.LayoutParams(-1, -2));
     }
 
     private void showSetup() {
-        body.removeAllViews(); password = null; confirmation = null;
+        password = null; confirmation = null; resetBody();
         addHeading("Create your Vault", "A separate encrypted space for notes you want to keep private.");
         addFieldLabel("Vault password");
         password = passwordField("Enter a password"); body.addView(password, fieldLayout());
@@ -130,12 +188,10 @@ final class VaultScreen extends FrameLayout {
         addFieldLabel("Confirm password");
         confirmation = passwordField("Enter it again"); body.addView(confirmation, fieldLayout());
         body.addView(showPasswordRow(confirmation));
-        TextView rules = text("Use 1–1024 characters. Passwords are normalized by the Vault cryptography. The two entries must match exactly.", 13, pal.muted, Fx.regular);
-        LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(-1, -2); rl.topMargin = Fx.dpi(12); body.addView(rules, rl);
-        TextView warning = text("If you forget this password, existing Vault notes cannot be recovered.", 13, pal.danger, Fx.medium);
-        LinearLayout.LayoutParams wl = new LinearLayout.LayoutParams(-1, -2); wl.topMargin = Fx.dpi(12); body.addView(warning, wl);
-        status = text("", 13, pal.danger, Fx.medium); LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(-1, -2); sl.topMargin = Fx.dpi(8); body.addView(status, sl);
-        TextView create = action("Create Vault", true); LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(-1, Fx.dpi(52)); cl.topMargin = Fx.dpi(18); body.addView(create, cl);
+        addNotice("Use 1–1024 characters. Passwords are normalized by the Vault cryptography. The two entries must match exactly.", false);
+        addNotice("If you forget this password, existing Vault notes cannot be recovered.", true);
+        status = text("", 13.5f, pal.danger, Fx.medium); LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(-1, -2); sl.topMargin = Fx.dpi(10); body.addView(status, sl);
+        TextView create = action("Create Vault", true); LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(-1, Fx.dpi(56)); cl.topMargin = Fx.dpi(16); body.addView(create, cl);
         create.setOnClickListener(v -> createVault());
         addSecondary("Cancel", () -> host.closeVaultScreen());
     }
@@ -158,15 +214,15 @@ final class VaultScreen extends FrameLayout {
     }
 
     private void showUnlock() {
-        body.removeAllViews(); password = null;
+        password = null; resetBody();
         addHeading("Unlock your Vault", "Your encrypted notes are available after authentication.");
         addFieldLabel("Vault password");
         password = passwordField("Enter your Vault password"); body.addView(password, fieldLayout()); body.addView(showPasswordRow(password));
-        status = text("", 13, pal.danger, Fx.medium); LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(-1, -2); sl.topMargin = Fx.dpi(8); body.addView(status, sl);
-        TextView unlock = action("Unlock", true); LinearLayout.LayoutParams ul = new LinearLayout.LayoutParams(-1, Fx.dpi(52)); ul.topMargin = Fx.dpi(14); body.addView(unlock, ul);
+        status = text("", 13.5f, pal.danger, Fx.medium); LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(-1, -2); sl.topMargin = Fx.dpi(8); body.addView(status, sl);
+        TextView unlock = action("Unlock", true); LinearLayout.LayoutParams ul = new LinearLayout.LayoutParams(-1, Fx.dpi(56)); ul.topMargin = Fx.dpi(14); body.addView(unlock, ul);
         unlock.setOnClickListener(v -> unlockPassword());
         bioButton = action("Unlock with biometrics", false); bioButton.setVisibility(GONE);
-        LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(-1, Fx.dpi(50)); bl.topMargin = Fx.dpi(8); body.addView(bioButton, bl);
+        LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(-1, Fx.dpi(52)); bl.topMargin = Fx.dpi(10); body.addView(bioButton, bl);
         bioButton.setOnClickListener(v -> unlockBiometric());
         addSecondary("Cancel", () -> host.closeVaultScreen());
         password.setOnEditorActionListener((v, actionId, event) -> { unlockPassword(); return true; });
@@ -229,35 +285,30 @@ final class VaultScreen extends FrameLayout {
     }
 
     private void renderHome() {
-        body.removeAllViews(); addHeading("Vault notes", "Encrypted notes stored separately from your regular notes.");
-        LinearLayout actions = new LinearLayout(activity); actions.setOrientation(LinearLayout.HORIZONTAL);
-        TextView create = action("＋  New note", true); actions.addView(create, new LinearLayout.LayoutParams(0, Fx.dpi(48), 1f));
-        LinearLayout.LayoutParams spacer = new LinearLayout.LayoutParams(Fx.dpi(8), 1); actions.addView(new View(activity), spacer);
-        TextView trash = action("Trash", false); actions.addView(trash, new LinearLayout.LayoutParams(Fx.dpi(92), Fx.dpi(48)));
-        body.addView(actions); create.setOnClickListener(v -> { Model.Note note = new Model.Note(); note.category = "Vault"; host.openVaultEditor(note, null, true); });
-        trash.setOnClickListener(v -> { page = Page.TRASH; renderTrash(); refreshNotes(); });
-        TextView lock = action("Lock Vault", false); LinearLayout.LayoutParams ll = new LinearLayout.LayoutParams(-1, Fx.dpi(46)); ll.topMargin = Fx.dpi(9); body.addView(lock, ll);
-        lock.setOnClickListener(v -> host.lockVaultSession());
-        securityToggle = action("Vault security", false); LinearLayout.LayoutParams sec = new LinearLayout.LayoutParams(-1, Fx.dpi(44)); sec.topMargin = Fx.dpi(6); body.addView(securityToggle, sec);
-        securityPanel = new LinearLayout(activity); securityPanel.setOrientation(LinearLayout.VERTICAL); securityPanel.setVisibility(GONE); body.addView(securityPanel);
-        securityToggle.setOnClickListener(v -> { securityPanel.setVisibility(securityPanel.getVisibility()==VISIBLE?GONE:VISIBLE); updateSecurityOptions(); });
-        search = new EditText(activity); search.setSingleLine(true); search.setHint("Search titles on this device"); search.setTextColor(pal.text); search.setHintTextColor(pal.muted); search.setBackground(Widgets.round(pal.card, 18)); search.setPadding(Fx.dpi(15), 0, Fx.dpi(15), 0);
-        LinearLayout.LayoutParams ql = new LinearLayout.LayoutParams(-1, Fx.dpi(48)); ql.topMargin = Fx.dpi(15); body.addView(search, ql);
+        resetBody(); listLoaded = false;
+        LinearLayout box = new LinearLayout(activity); box.setGravity(Gravity.CENTER_VERTICAL);
+        box.setBackground(cardBg(26)); box.setPadding(Fx.dpi(8), 0, Fx.dpi(18), 0);
+        Widgets.GlassButton magnifier = new Widgets.GlassButton(activity, pal, Icons.SEARCH, 40).flat(); magnifier.setClickable(false);
+        box.addView(magnifier, new LinearLayout.LayoutParams(Fx.dpi(40), Fx.dpi(40)));
+        search = new EditText(activity); search.setSingleLine(true); search.setHint("Search titles on this device"); search.setTextColor(pal.text); search.setHintTextColor(pal.muted);
+        search.setBackground(null); search.setTextSize(16); search.setTypeface(Fx.medium); search.setPadding(Fx.dpi(6), 0, 0, 0);
+        box.addView(search, new LinearLayout.LayoutParams(0, -1, 1f));
+        body.addView(box, new LinearLayout.LayoutParams(-1, Fx.dpi(52)));
         search.addTextChangedListener(new TextWatcher() { @Override public void beforeTextChanged(CharSequence s,int a,int c,int f){} @Override public void onTextChanged(CharSequence s,int a,int before,int count){ renderRows(); } @Override public void afterTextChanged(Editable e){} });
-        TextView privateHint = text("Titles are decrypted only while the Vault is unlocked; no plaintext index is saved.", 12, pal.muted, Fx.regular); LinearLayout.LayoutParams hl = new LinearLayout.LayoutParams(-1,-2); hl.topMargin=Fx.dpi(8);body.addView(privateHint,hl);
-        status = text("Loading notes…", 13, pal.muted, Fx.regular); LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(-1,-2);sl.topMargin=Fx.dpi(12);body.addView(status,sl);
-        rows = new LinearLayout(activity); rows.setOrientation(LinearLayout.VERTICAL); LinearLayout.LayoutParams rl=new LinearLayout.LayoutParams(-1,-2);rl.topMargin=Fx.dpi(8);body.addView(rows,rl);
+        status = text("Loading notes…", 13.5f, pal.muted, Fx.regular); LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(-1,-2); sl.topMargin=Fx.dpi(16); sl.leftMargin=Fx.dpi(4); body.addView(status,sl);
+        rows = new LinearLayout(activity); rows.setOrientation(LinearLayout.VERTICAL); LinearLayout.LayoutParams rl=new LinearLayout.LayoutParams(-1,-2); rl.topMargin=Fx.dpi(6); body.addView(rows,rl);
+        TextView privateHint = text("Titles are decrypted only while the Vault is unlocked; no plaintext index is saved.", 12, pal.muted, Fx.regular); privateHint.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams hl = new LinearLayout.LayoutParams(-1,-2); hl.topMargin=Fx.dpi(14); body.addView(privateHint,hl);
     }
 
     private LinearLayout rows;
 
     private void renderTrash() {
-        body.removeAllViews(); addHeading("Vault trash", "Restore a note or permanently remove its encrypted record.");
-        TextView permanentNote = text("Permanent deletion removes the encrypted record from app storage. Flash storage may retain physical remnants.", 13, pal.danger, Fx.medium); body.addView(permanentNote);
-        TextView back = action("‹  Vault notes", false); LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(-1,Fx.dpi(46));bl.topMargin=Fx.dpi(12);body.addView(back,bl);
-        back.setOnClickListener(v -> { page=Page.HOME;renderHome();refreshNotes(); });
-        status = text("Loading trash…",13,pal.muted,Fx.regular);LinearLayout.LayoutParams sl=new LinearLayout.LayoutParams(-1,-2);sl.topMargin=Fx.dpi(10);body.addView(status,sl);
-        rows = new LinearLayout(activity); rows.setOrientation(LinearLayout.VERTICAL); LinearLayout.LayoutParams rl=new LinearLayout.LayoutParams(-1,-2);rl.topMargin=Fx.dpi(8);body.addView(rows,rl);
+        search = null; resetBody(); listLoaded = false;
+        TextView intro = text("Restore a note or permanently remove its encrypted record.", 14.5f, pal.muted, Fx.regular); body.addView(intro, new LinearLayout.LayoutParams(-1, -2));
+        addNotice("Permanent deletion removes the encrypted record from app storage. Flash storage may retain physical remnants.", true);
+        status = text("Loading trash…", 13.5f, pal.muted, Fx.regular); LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(-1,-2); sl.topMargin=Fx.dpi(16); sl.leftMargin=Fx.dpi(4); body.addView(status,sl);
+        rows = new LinearLayout(activity); rows.setOrientation(LinearLayout.VERTICAL); LinearLayout.LayoutParams rl=new LinearLayout.LayoutParams(-1,-2); rl.topMargin=Fx.dpi(6); body.addView(rows,rl);
     }
 
     private void loadHeaderForSession() {
@@ -271,34 +322,40 @@ final class VaultScreen extends FrameLayout {
     }
 
     private void updateSecurityOptions() {
-        if(securityPanel==null)return;
-        securityPanel.removeAllViews();
-        if(header==null){securityPanel.addView(text("Loading Vault security settings…",13,pal.muted,Fx.regular));return;}
-        addSecurityAction("Change Vault password",()->changePasswordDialog());
-        boolean enabled=header.hasBiometric();
-        addSecurityAction(enabled?"Turn off biometric unlock":"Set up biometric unlock",()->{
-            if(enabled)new AlertDialog.Builder(activity).setTitle("Turn off biometric unlock?")
-                    .setMessage("Password access will remain available.")
-                    .setNegativeButton("Cancel",(d,w)->d.dismiss())
-                    .setPositiveButton("Continue",(d,w)->reauthPassword(enabled)).show();
-            else reauthPassword(enabled);
-        });
+        if (securitySheet != null && securitySheet.dialog.isShowing()) openSecuritySheet();
     }
 
-    private void addSecurityAction(String label,Runnable action){TextView t=action(label,false);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,Fx.dpi(42));lp.topMargin=Fx.dpi(5);securityPanel.addView(t,lp);t.setOnClickListener(v->action.run());}
+    private void openSecuritySheet() {
+        if (securitySheet != null) securitySheet.dismiss();
+        final Sheets.Sheet s = Sheets.sheet(activity, pal, "Vault security");
+        securitySheet = s;
+        if (header == null) {
+            TextView t = text("Loading Vault security settings…", 14, pal.muted, Fx.regular); t.setPadding(0, Fx.dpi(4), 0, Fx.dpi(12)); s.add(t);
+        } else {
+            final boolean enabled = header.hasBiometric();
+            s.row(Icons.LOCK, "Change Vault password", null, () -> changePasswordDialog(), false);
+            s.row(Icons.UNLOCK, enabled ? "Turn off biometric unlock" : "Set up biometric unlock",
+                    enabled ? "Password access always remains available" : "Unlock with your fingerprint or face", () -> {
+                if (enabled) Sheets.confirm(activity, pal, "Turn off biometric unlock?", "Password access will remain available.", "Continue", false, () -> reauthPassword(true));
+                else reauthPassword(false);
+            }, false);
+        }
+        s.dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        s.show();
+    }
 
     private void reauthPassword(boolean disable) {
-        EditText field=passwordField("Vault password");
-        LinearLayout box=new LinearLayout(activity);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(Fx.dpi(18),Fx.dpi(8),Fx.dpi(18),Fx.dpi(4));box.addView(field,fieldLayout());
-        AlertDialog dialog=new AlertDialog.Builder(activity).setTitle(disable?"Confirm password":"Verify your Vault password")
-                .setView(box).setNegativeButton("Cancel",(d,w)->d.dismiss()).setPositiveButton("Continue",null).create();
-        dialog.setOnShowListener(v->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(btn->{
-            char[] secret=field.getText().toString().toCharArray();
-            if(secret.length==0||secret.length>VaultCrypto.MAX_PASSWORD_CHARS){wipe(secret);toast("Enter your Vault password.");return;}
-            dialog.dismiss();
-            if(disable) disableBiometrics(secret); else enrollBiometrics(secret);
+        final Sheets.Sheet s = new Sheets.Sheet(activity, pal, disable ? "Confirm password" : "Verify your Vault password", true);
+        final EditText field = passwordField("Vault password");
+        addSheetField(s, field);
+        sheetButtons(s, "Continue", () -> {
+            char[] secret = field.getText().toString().toCharArray();
+            if (secret.length == 0 || secret.length > VaultCrypto.MAX_PASSWORD_CHARS) { wipe(secret); toast("Enter your Vault password."); return; }
+            s.dismiss();
+            if (disable) disableBiometrics(secret); else enrollBiometrics(secret);
             wipe(secret);
-        }));dialog.show();
+        });
+        showFormSheet(s, field);
     }
 
     private void enrollBiometrics(char[] passwordCopy) {
@@ -318,17 +375,44 @@ final class VaultScreen extends FrameLayout {
     }
 
     private void changePasswordDialog() {
-        EditText old=passwordField("Current Vault password"), next=passwordField("New Vault password"), confirm=passwordField("Confirm new password");
-        LinearLayout box=new LinearLayout(activity);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(Fx.dpi(18),Fx.dpi(8),Fx.dpi(18),Fx.dpi(4));
-        box.addView(old,fieldLayout());box.addView(next,fieldLayout());box.addView(confirm,fieldLayout());
-        AlertDialog dialog=new AlertDialog.Builder(activity).setTitle("Change Vault password").setView(box)
-                .setNegativeButton("Cancel",(d,w)->d.dismiss()).setPositiveButton("Change",null).create();
-        dialog.setOnShowListener(v->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(btn->{
-            char[] a=old.getText().toString().toCharArray(),b=next.getText().toString().toCharArray(),c=confirm.getText().toString().toCharArray();
-            if(b.length==0||b.length>VaultCrypto.MAX_PASSWORD_CHARS){toast("Use 1–"+VaultCrypto.MAX_PASSWORD_CHARS+" characters for the new password.");wipe(a);wipe(b);wipe(c);return;}
-            if(!java.util.Arrays.equals(b,c)){toast("The new passwords do not match.");wipe(a);wipe(b);wipe(c);return;}
-            dialog.dismiss();auth.changePassword(a,b,c,VaultCrypto.DEFAULT_ITERATIONS,result->{toast(result.isSuccess()?"Vault password changed.":messageFor(result.status()));});wipe(a);wipe(b);wipe(c);
-        }));dialog.show();
+        final Sheets.Sheet s = new Sheets.Sheet(activity, pal, "Change Vault password", true);
+        final EditText old = passwordField("Current Vault password"), next = passwordField("New Vault password"), confirm = passwordField("Confirm new password");
+        addSheetField(s, old); addSheetField(s, next); addSheetField(s, confirm);
+        sheetButtons(s, "Change", () -> {
+            char[] a = old.getText().toString().toCharArray(), b = next.getText().toString().toCharArray(), c = confirm.getText().toString().toCharArray();
+            if (b.length == 0 || b.length > VaultCrypto.MAX_PASSWORD_CHARS) { toast("Use 1–" + VaultCrypto.MAX_PASSWORD_CHARS + " characters for the new password."); wipe(a); wipe(b); wipe(c); return; }
+            if (!java.util.Arrays.equals(b, c)) { toast("The new passwords do not match."); wipe(a); wipe(b); wipe(c); return; }
+            s.dismiss();
+            auth.changePassword(a, b, c, VaultCrypto.DEFAULT_ITERATIONS, result -> { toast(result.isSuccess() ? "Vault password changed." : messageFor(result.status())); });
+            wipe(a); wipe(b); wipe(c);
+        });
+        showFormSheet(s, old);
+    }
+
+    private void addSheetField(Sheets.Sheet s, EditText field) {
+        LinearLayout.LayoutParams lp = fieldLayout(); lp.bottomMargin = Fx.dpi(10); field.setLayoutParams(lp); s.add(field);
+    }
+
+    private void sheetButtons(final Sheets.Sheet s, String okLabel, Runnable ok) {
+        LinearLayout row = new LinearLayout(activity); row.setGravity(Gravity.END); row.setPadding(0, Fx.dpi(6), 0, 0);
+        row.addView(Sheets.button(activity, pal, "Cancel", false, false, () -> s.dismiss()));
+        row.addView(Widgets.space(activity, 8));
+        row.addView(Sheets.button(activity, pal, okLabel, true, false, ok));
+        s.add(row);
+    }
+
+    private void showFormSheet(Sheets.Sheet s, EditText focus) {
+        formSheet = s;
+        s.dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        s.dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE | android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        s.show();
+        focus.requestFocus();
+    }
+
+    private void dismissSheets() {
+        if (securitySheet != null) securitySheet.dismiss();
+        if (formSheet != null) formSheet.dismiss();
+        securitySheet = null; formSheet = null;
     }
 
     private void toast(String message){Toast.makeText(activity,message,Toast.LENGTH_LONG).show();}
@@ -347,14 +431,15 @@ final class VaultScreen extends FrameLayout {
             final String problem = error;
             main.post(() -> {
                 if (isFinishing() || app.vaultSession != session || page == Page.LOADING) return;
+                if (trash != (page == Page.TRASH)) return;   // the page changed while loading; its own refresh follows
                 loaded.clear(); loaded.addAll(result);
-                if (problem != null) setStatus(problem); else renderRows();
+                if (problem != null) setStatus(problem); else { listLoaded = true; renderRows(); }
             });
         });
     }
 
     private void renderRows() {
-        if (rows == null) return;
+        if (rows == null || !listLoaded) return;
         rows.removeAllViews();
         String query = search == null ? "" : search.getText().toString().trim().toLowerCase(Locale.ROOT);
         int count = 0;
@@ -362,27 +447,80 @@ final class VaultScreen extends FrameLayout {
             String title = row.note.title(); if (title.isEmpty()) title = "Untitled note";
             if (!title.toLowerCase(Locale.ROOT).contains(query)) continue;
             count++;
-            LinearLayout card = new LinearLayout(activity); card.setOrientation(LinearLayout.VERTICAL); card.setPadding(Fx.dpi(15),Fx.dpi(12),Fx.dpi(12),Fx.dpi(11)); card.setBackground(Widgets.round(pal.card,18));
-            TextView titleView = text(title,16,pal.text,Fx.semibold); card.addView(titleView);
-            TextView meta = text(DateFormat.getDateInstance(DateFormat.MEDIUM, Locale.getDefault()).format(new Date(row.note.modified)),12,pal.muted,Fx.regular);LinearLayout.LayoutParams ml=new LinearLayout.LayoutParams(-1,-2);ml.topMargin=Fx.dpi(3);card.addView(meta,ml);
-            LinearLayout.LayoutParams cl=new LinearLayout.LayoutParams(-1,-2);cl.bottomMargin=Fx.dpi(8);
+            LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(-1, -2); cl.bottomMargin = Fx.dpi(10);
             if (page == Page.HOME) {
-                LinearLayout controls = new LinearLayout(activity); controls.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
-                TextView moveToTrash = action("Move to Trash", false); controls.addView(moveToTrash); card.addView(controls);
+                LinearLayout card = noteCard(row, title);
+                Widgets.GlassButton moveToTrash = new Widgets.GlassButton(activity, pal, Icons.TRASH, 44).flat().desc("Move to Trash");
+                card.addView(moveToTrash, new LinearLayout.LayoutParams(Fx.dpi(44), Fx.dpi(44)));
                 moveToTrash.setOnClickListener(v -> moveNoteToTrashFromButton(row.id));
                 card.setOnClickListener(v -> host.openVaultEditor(row.note, row.id, false));
                 rows.addView(new VaultSwipeFrame(row.id, card), cl);
             } else {
+                LinearLayout card = trashCard(row, title);
+                LinearLayout controls = new LinearLayout(activity); controls.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+                TextView restore = chipButton("Restore", pal.text, pal.chip), delete = chipButton("Delete", pal.danger, Fx.alpha(pal.danger, 0.14f));
+                controls.addView(restore);
+                LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(-2, -2); dl.leftMargin = Fx.dpi(8); controls.addView(delete, dl);
+                LinearLayout.LayoutParams ctl = new LinearLayout.LayoutParams(-1, -2); ctl.topMargin = Fx.dpi(12); card.addView(controls, ctl);
                 rows.addView(card, cl);
-                LinearLayout controls = new LinearLayout(activity); controls.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
-                TextView restore = action("Restore", false); TextView delete = action("Delete", false);
-                controls.addView(restore); controls.addView(delete); card.addView(controls);
                 restore.setOnClickListener(v -> mutateTrash(row.id, false));
                 delete.setOnClickListener(v -> confirmDelete(row));
             }
         }
-        if (count == 0 && status != null) status.setText(page == Page.HOME ? "No Vault notes yet." : "Vault trash is empty.");
-        else if (status != null) status.setText("");
+        if (status != null) status.setText("");
+        if (count == 0) {
+            if (!query.isEmpty()) rows.addView(emptyState(Icons.SEARCH, "No matching notes", "Nothing in the Vault has that title."));
+            else if (page == Page.HOME) rows.addView(emptyState(Icons.LOCK, "No Vault notes yet", "Tap the new note button to write your first private note."));
+            else rows.addView(emptyState(Icons.TRASH, "Vault trash is empty", "Notes you move to the trash appear here."));
+        }
+    }
+
+    private GradientDrawable cardBg(float radiusDp) {
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{pal.cardHi, pal.card});
+        g.setCornerRadius(Fx.dp(radiusDp)); g.setStroke(Fx.dpi(1), pal.rimLo);
+        return g;
+    }
+
+    private LinearLayout noteCard(NoteRow row, String title) {
+        LinearLayout card = new LinearLayout(activity); card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(Fx.dpi(20), Fx.dpi(14), Fx.dpi(10), Fx.dpi(14)); card.setMinimumHeight(Fx.dpi(78));
+        card.setBackground(cardBg(28)); card.setClickable(true); Widgets.press(card);
+        LinearLayout col = new LinearLayout(activity); col.setOrientation(LinearLayout.VERTICAL);
+        TextView t = text(title, 18, pal.text, Fx.semibold); t.setSingleLine(true); t.setEllipsize(TextUtils.TruncateAt.END); col.addView(t);
+        LinearLayout.LayoutParams ml = new LinearLayout.LayoutParams(-2, -2); ml.topMargin = Fx.dpi(4); col.addView(metaView(row), ml);
+        card.addView(col, new LinearLayout.LayoutParams(0, -2, 1f));
+        return card;
+    }
+
+    private LinearLayout trashCard(NoteRow row, String title) {
+        LinearLayout card = new LinearLayout(activity); card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(Fx.dpi(20), Fx.dpi(16), Fx.dpi(16), Fx.dpi(14)); card.setBackground(cardBg(28));
+        TextView t = text(title, 18, pal.text, Fx.semibold); t.setSingleLine(true); t.setEllipsize(TextUtils.TruncateAt.END); card.addView(t);
+        LinearLayout.LayoutParams ml = new LinearLayout.LayoutParams(-2, -2); ml.topMargin = Fx.dpi(4); card.addView(metaView(row), ml);
+        return card;
+    }
+
+    private TextView metaView(NoteRow row) {
+        int pages = row.note.pages.size();
+        return text(dateLabel(row.note.modified) + (pages > 1 ? "  ·  " + pages + " pages" : ""), 13, pal.muted, Fx.medium);
+    }
+
+    private String dateLabel(long t) {
+        if (DateUtils.isToday(t)) return android.text.format.DateFormat.getTimeFormat(activity).format(new Date(t));
+        Calendar now = Calendar.getInstance(), then = Calendar.getInstance(); then.setTimeInMillis(t);
+        return new SimpleDateFormat(now.get(Calendar.YEAR) == then.get(Calendar.YEAR) ? "MMM d" : "MMM d, yyyy", Locale.getDefault()).format(new Date(t));
+    }
+
+    private View emptyState(int icon, String title, String subtitle) {
+        LinearLayout l = new LinearLayout(activity); l.setOrientation(LinearLayout.VERTICAL); l.setGravity(Gravity.CENTER_HORIZONTAL);
+        l.setPadding(Fx.dpi(24), Fx.dpi(56), Fx.dpi(24), Fx.dpi(24));
+        Widgets.GlassButton g = new Widgets.GlassButton(activity, pal, icon, 72); g.setClickable(false);
+        l.addView(g, new LinearLayout.LayoutParams(Fx.dpi(72), Fx.dpi(72)));
+        TextView t = text(title, 17, pal.text, Fx.semibold); t.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(-2, -2); tl.topMargin = Fx.dpi(18); l.addView(t, tl);
+        TextView s = text(subtitle, 14, pal.muted, Fx.regular); s.setGravity(Gravity.CENTER); s.setLineSpacing(0, 1.12f);
+        LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(-2, -2); sl.topMargin = Fx.dpi(6); l.addView(s, sl);
+        return l;
     }
 
     private void moveNoteToTrashFromButton(String id) { moveNoteToTrash(id); }
@@ -520,10 +658,9 @@ final class VaultScreen extends FrameLayout {
     }
 
     private void confirmDelete(NoteRow row) {
-        new AlertDialog.Builder(activity).setTitle("Permanently delete this note?")
-                .setMessage("The encrypted record will be removed from Vault storage. Physical flash erasure is not guaranteed.")
-                .setNegativeButton("Cancel", (d,w) -> d.dismiss())
-                .setPositiveButton("Delete permanently", (d,w) -> mutateTrash(row.id, true)).show();
+        Sheets.confirm(activity, pal, "Permanently delete this note?",
+                "The encrypted record will be removed from Vault storage. Physical flash erasure is not guaranteed.",
+                "Delete permanently", true, () -> mutateTrash(row.id, true));
     }
 
     private void mutateTrash(String id, boolean delete) {
@@ -539,6 +676,7 @@ final class VaultScreen extends FrameLayout {
     }
 
     void lockAfterSave() {
+        dismissSheets();
         loaded.clear(); search = null; status = null; body.removeAllViews();
         page = Page.UNLOCK;
         if (header == null) inspectVault(); else { showUnlock(); preflightBiometric(); }
@@ -553,6 +691,7 @@ final class VaultScreen extends FrameLayout {
 
     void destroy() {
         disposed = true;
+        dismissSheets();
         loaded.clear();
         clearPasswordFields();
         password = null; confirmation = null; search = null; bioButton = null; status = null;
@@ -563,27 +702,45 @@ final class VaultScreen extends FrameLayout {
         main.removeCallbacksAndMessages(null);
     }
 
+    /** Centered hero used by the loading, create and unlock pages. */
     private void addHeading(String title, String subtitle) {
-        TextView h = text(title, 25, pal.text, Fx.semibold); body.addView(h);
-        TextView s = text(subtitle, 14, pal.muted, Fx.regular); LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=Fx.dpi(5);lp.bottomMargin=Fx.dpi(18);body.addView(s,lp);
+        Widgets.GlassButton badge = new Widgets.GlassButton(activity, pal, Icons.LOCK, 76); badge.setClickable(false); badge.setActive(true);
+        LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(Fx.dpi(76), Fx.dpi(76)); bl.gravity = Gravity.CENTER_HORIZONTAL; bl.bottomMargin = Fx.dpi(18); body.addView(badge, bl);
+        TextView h = text(title, 26, pal.text, Fx.semibold); h.setGravity(Gravity.CENTER); body.addView(h, new LinearLayout.LayoutParams(-1, -2));
+        TextView s = text(subtitle, 14.5f, pal.muted, Fx.regular); s.setGravity(Gravity.CENTER); s.setLineSpacing(0, 1.1f);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2); lp.topMargin = Fx.dpi(8); lp.bottomMargin = Fx.dpi(24); body.addView(s, lp);
+    }
+
+    /** A tinted information box; danger=true uses the warning colour. */
+    private void addNotice(String message, boolean danger) {
+        TextView t = text(message, 13.5f, danger ? pal.danger : pal.muted, Fx.medium); t.setLineSpacing(0, 1.12f);
+        t.setPadding(Fx.dpi(16), Fx.dpi(12), Fx.dpi(16), Fx.dpi(12));
+        t.setBackground(danger ? Widgets.round(Fx.alpha(pal.danger, 0.12f), 18) : cardBg(18));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2); lp.topMargin = Fx.dpi(14); body.addView(t, lp);
     }
 
     private EditText passwordField(String hint) {
         EditText field = new EditText(activity); field.setSingleLine(true); field.setHint(hint); field.setTextColor(pal.text); field.setHintTextColor(pal.muted);
-        field.setBackground(Widgets.round(pal.card,16)); field.setPadding(Fx.dpi(14),0,Fx.dpi(14),0);
+        field.setTextSize(16); field.setTypeface(Fx.medium);
+        field.setBackground(Widgets.round(pal.chip, 20)); field.setPadding(Fx.dpi(18), 0, Fx.dpi(18), 0);
         field.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD); field.setTransformationMethod(PasswordTransformationMethod.getInstance());
         field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(VaultCrypto.MAX_PASSWORD_CHARS)}); return field;
     }
 
     private View showPasswordRow(EditText field) {
-        TextView toggle=action("Show password",false); LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,Fx.dpi(38));lp.gravity=Gravity.END; toggle.setOnClickListener(v->{boolean hidden=field.getTransformationMethod()!=null;field.setTransformationMethod(hidden?null:PasswordTransformationMethod.getInstance());toggle.setText(hidden?"Hide password":"Show password");field.setSelection(field.length());});return toggle;
+        TextView toggle = text("Show password", 13.5f, pal.accent, Fx.semibold);
+        toggle.setPadding(Fx.dpi(8), Fx.dpi(10), Fx.dpi(8), Fx.dpi(10)); toggle.setClickable(true);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2); lp.gravity = Gravity.END; toggle.setLayoutParams(lp);
+        toggle.setOnClickListener(v->{boolean hidden=field.getTransformationMethod()!=null;field.setTransformationMethod(hidden?null:PasswordTransformationMethod.getInstance());toggle.setText(hidden?"Hide password":"Show password");field.setSelection(field.length());});
+        return toggle;
     }
 
-    private void addFieldLabel(String value) { TextView t=text(value,13,pal.muted,Fx.medium);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=Fx.dpi(8);lp.bottomMargin=Fx.dpi(5);body.addView(t,lp); }
-    private LinearLayout.LayoutParams fieldLayout() { LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,Fx.dpi(52));lp.bottomMargin=Fx.dpi(1);return lp; }
-    private void addSecondary(String label,Runnable click){TextView t=action(label,false);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,Fx.dpi(46));lp.topMargin=Fx.dpi(6);body.addView(t,lp);t.setOnClickListener(v->click.run());}
-    private TextView action(String label,boolean primary){TextView t=text(label,15,primary?pal.onAccent:pal.text,Fx.semibold);t.setGravity(Gravity.CENTER);t.setPadding(Fx.dpi(12),0,Fx.dpi(12),0);t.setBackground(Widgets.round(primary?pal.accent:pal.card,18));t.setClickable(true);Widgets.press(t);return t;}
-    private TextView text(String value,float size,int color,Typeface face){TextView t=new TextView(activity);t.setText(value);t.setTextSize(size);t.setTextColor(color);t.setTypeface(face);return t;}
+    private void addFieldLabel(String value) { TextView t=text(value,13.5f,pal.muted,Fx.medium);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=Fx.dpi(10);lp.bottomMargin=Fx.dpi(6);lp.leftMargin=Fx.dpi(4);body.addView(t,lp); }
+    private LinearLayout.LayoutParams fieldLayout() { return new LinearLayout.LayoutParams(-1,Fx.dpi(56)); }
+    private void addSecondary(String label,Runnable click){TextView t=action(label,false);t.setBackground(null);t.setTextColor(pal.muted);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,Fx.dpi(48));lp.topMargin=Fx.dpi(6);body.addView(t,lp);t.setOnClickListener(v->click.run());}
+    private TextView action(String label,boolean primary){TextView t=text(label,16,primary?pal.onAccent:pal.text,Fx.semibold);t.setGravity(Gravity.CENTER);t.setPadding(Fx.dpi(16),0,Fx.dpi(16),0);t.setBackground(Widgets.round(primary?pal.accent:pal.chip,28));t.setClickable(true);Widgets.press(t);return t;}
+    private TextView chipButton(String label,int fg,int bg){TextView t=text(label,14.5f,fg,Fx.semibold);t.setGravity(Gravity.CENTER);t.setPadding(Fx.dpi(20),Fx.dpi(10),Fx.dpi(20),Fx.dpi(10));t.setBackground(Widgets.round(bg,20));t.setClickable(true);Widgets.press(t);return t;}
+    private TextView text(String value,float size,int color,Typeface face){return Widgets.text(activity,value,size,color,face);}
     private void setStatus(String message){if(status!=null)status.setText(message);}
     private void clearPasswordFields(){if(password!=null)password.setText("");if(confirmation!=null)confirmation.setText("");}
     private static void wipe(char[] chars){if(chars!=null)java.util.Arrays.fill(chars,'\0');}
