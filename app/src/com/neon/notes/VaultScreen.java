@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.annotation.SuppressLint;
 import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.text.Editable;
 import android.text.InputFilter;
@@ -11,7 +13,10 @@ import android.text.InputType;
 import android.text.TextWatcher;
 import android.text.method.PasswordTransformationMethod;
 import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.VelocityTracker;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -45,7 +50,7 @@ final class VaultScreen extends FrameLayout {
         void lockVaultSession();
     }
 
-    private enum Page { LOADING, SETUP, UNLOCK, HOME, TRASH, RESET_PENDING }
+    private enum Page { LOADING, SETUP, UNLOCK, HOME, TRASH }
     private final Activity activity;
     private final NeonApp app;
     private final Palette pal;
@@ -96,14 +101,6 @@ final class VaultScreen extends FrameLayout {
             page = Page.HOME; renderHome(); refreshNotes(); return;
         }
         io.execute(() -> {
-            boolean resetPending = auth.hasPendingReset();
-            if (resetPending) {
-                main.post(() -> {
-                    if (isFinishing()) return;
-                    header = null; page = Page.RESET_PENDING; showPendingReset();
-                });
-                return;
-            }
             Header found = null; VaultStorageException failure = null;
             try (VaultRepository repository = VaultRepository.open(activity)) { found = repository.loadHeader(); }
             catch (VaultStorageException e) { failure = e; }
@@ -141,35 +138,6 @@ final class VaultScreen extends FrameLayout {
         TextView create = action("Create Vault", true); LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(-1, Fx.dpi(52)); cl.topMargin = Fx.dpi(18); body.addView(create, cl);
         create.setOnClickListener(v -> createVault());
         addSecondary("Cancel", () -> host.closeVaultScreen());
-    }
-
-    private void showPendingReset() {
-        body.removeAllViews(); password = null; confirmation = null;
-        addHeading("Finish Vault reset", "An authenticated reset was interrupted. The Vault stays unavailable until its encrypted files and biometric keys are removed.");
-        TextView warning = text("Continuing will permanently remove the remaining Vault data. Password recovery is not available.", 13, pal.danger, Fx.medium);
-        body.addView(warning);
-        status = text("", 13, pal.danger, Fx.medium); LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(-1, -2); sl.topMargin = Fx.dpi(10); body.addView(status, sl);
-        TextView finish = action("Finish Vault reset", true); LinearLayout.LayoutParams fl = new LinearLayout.LayoutParams(-1, Fx.dpi(52)); fl.topMargin = Fx.dpi(16); body.addView(finish, fl);
-        finish.setOnClickListener(v -> confirmPendingReset());
-        addSecondary("Cancel", () -> host.closeVaultScreen());
-    }
-
-    private void confirmPendingReset() {
-        new AlertDialog.Builder(activity).setTitle("Finish Vault reset?")
-                .setMessage("The password was checked before this reset began. This confirmation resumes removal of the remaining encrypted data and biometric aliases.")
-                .setNegativeButton("Cancel", (d, w) -> d.dismiss())
-                .setPositiveButton("Finish reset", (d, w) -> finishPendingReset()).show();
-    }
-
-    private void finishPendingReset() {
-        setStatus("Finishing Vault reset…");
-        auth.reset(null, true, result -> {
-            if (result.isSuccess()) {
-                header = null; page = Page.SETUP; showSetup();
-            } else {
-                setStatus(messageFor(result.status()));
-            }
-        });
     }
 
     private void createVault() {
@@ -315,7 +283,6 @@ final class VaultScreen extends FrameLayout {
                     .setPositiveButton("Continue",(d,w)->reauthPassword(enabled)).show();
             else reauthPassword(enabled);
         });
-        addSecurityAction("Reset Vault", this::confirmVaultReset);
     }
 
     private void addSecurityAction(String label,Runnable action){TextView t=action(label,false);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,Fx.dpi(42));lp.topMargin=Fx.dpi(5);securityPanel.addView(t,lp);t.setOnClickListener(v->action.run());}
@@ -364,39 +331,6 @@ final class VaultScreen extends FrameLayout {
         }));dialog.show();
     }
 
-    private void confirmVaultReset() {
-        new AlertDialog.Builder(activity).setTitle("Permanently reset the Vault?")
-                .setMessage("This removes every encrypted note, trashed note, the Vault header, and biometric access. The data cannot be recovered. Physical flash erasure is not guaranteed.")
-                .setNegativeButton("Cancel", (d, w) -> d.dismiss())
-                .setPositiveButton("Continue", (d, w) -> requestVaultResetPassword()).show();
-    }
-
-    private void requestVaultResetPassword() {
-        EditText field = passwordField("Current Vault password");
-        LinearLayout box = new LinearLayout(activity); box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(Fx.dpi(18), Fx.dpi(8), Fx.dpi(18), Fx.dpi(4)); box.addView(field, fieldLayout());
-        AlertDialog dialog = new AlertDialog.Builder(activity).setTitle("Verify password to reset")
-                .setMessage("Enter the current Vault password to authorize permanent deletion.")
-                .setView(box).setNegativeButton("Cancel", (d, w) -> d.dismiss())
-                .setPositiveButton("Reset Vault", null).create();
-        dialog.setOnShowListener(v -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button -> {
-            char[] secret = field.getText().toString().toCharArray();
-            if (secret.length == 0 || secret.length > VaultCrypto.MAX_PASSWORD_CHARS) {
-                wipe(secret); toast("Enter your Vault password."); return;
-            }
-            dialog.dismiss();
-            setStatus("Resetting Vault…");
-            auth.reset(secret, true, result -> {
-                wipe(secret);
-                if (result.isSuccess()) host.closeVaultScreen();
-                else toast(messageFor(result.status()));
-            });
-            wipe(secret);
-            field.setText("");
-        }));
-        dialog.show();
-    }
-
     private void toast(String message){Toast.makeText(activity,message,Toast.LENGTH_LONG).show();}
 
     void refreshNotes() {
@@ -431,9 +365,15 @@ final class VaultScreen extends FrameLayout {
             LinearLayout card = new LinearLayout(activity); card.setOrientation(LinearLayout.VERTICAL); card.setPadding(Fx.dpi(15),Fx.dpi(12),Fx.dpi(12),Fx.dpi(11)); card.setBackground(Widgets.round(pal.card,18));
             TextView titleView = text(title,16,pal.text,Fx.semibold); card.addView(titleView);
             TextView meta = text(DateFormat.getDateInstance(DateFormat.MEDIUM, Locale.getDefault()).format(new Date(row.note.modified)),12,pal.muted,Fx.regular);LinearLayout.LayoutParams ml=new LinearLayout.LayoutParams(-1,-2);ml.topMargin=Fx.dpi(3);card.addView(meta,ml);
-            LinearLayout.LayoutParams cl=new LinearLayout.LayoutParams(-1,-2);cl.bottomMargin=Fx.dpi(8);rows.addView(card,cl);
-            if (page == Page.HOME) card.setOnClickListener(v -> host.openVaultEditor(row.note, row.id, false));
-            else {
+            LinearLayout.LayoutParams cl=new LinearLayout.LayoutParams(-1,-2);cl.bottomMargin=Fx.dpi(8);
+            if (page == Page.HOME) {
+                LinearLayout controls = new LinearLayout(activity); controls.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
+                TextView moveToTrash = action("Move to Trash", false); controls.addView(moveToTrash); card.addView(controls);
+                moveToTrash.setOnClickListener(v -> moveNoteToTrashFromButton(row.id));
+                card.setOnClickListener(v -> host.openVaultEditor(row.note, row.id, false));
+                rows.addView(new VaultSwipeFrame(row.id, card), cl);
+            } else {
+                rows.addView(card, cl);
                 LinearLayout controls = new LinearLayout(activity); controls.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
                 TextView restore = action("Restore", false); TextView delete = action("Delete", false);
                 controls.addView(restore); controls.addView(delete); card.addView(controls);
@@ -443,6 +383,123 @@ final class VaultScreen extends FrameLayout {
         }
         if (count == 0 && status != null) status.setText(page == Page.HOME ? "No Vault notes yet." : "Vault trash is empty.");
         else if (status != null) status.setText("");
+    }
+
+    private void moveNoteToTrashFromButton(String id) { moveNoteToTrash(id); }
+
+    private void moveNoteToTrashFromSwipe(String id) { moveNoteToTrash(id); }
+
+    private void moveNoteToTrash(String id) {
+        VaultSession session = app.vaultSession;
+        if (session == null || !session.isUnlocked()) { setStatus("The Vault is locked."); return; }
+        setStatus("Moving note to Vault Trash…");
+        io.execute(() -> {
+            String error = null;
+            try {
+                VaultRepository repository = session.repository();
+                repository.moveToTrash(id);
+            } catch (Exception e) { error = messageFor(e); }
+            final String problem = error;
+            main.post(() -> {
+                if (disposed || isFinishing() || app.vaultSession != session) return;
+                if (problem != null) setStatus(problem); else refreshNotes();
+            });
+        });
+    }
+
+    /** Same left-swipe threshold and slide-to-reveal treatment as the ordinary note cards. */
+    private final class VaultSwipeFrame extends FrameLayout {
+        private final String noteId;
+        private final LinearLayout card;
+        private final View background;
+        private final int slop;
+        private float downX, downY, dx;
+        private boolean dragging;
+        private VelocityTracker velocity;
+
+        VaultSwipeFrame(String noteId, LinearLayout card) {
+            super(activity);
+            this.noteId = noteId; this.card = card;
+            slop = ViewConfiguration.get(activity).getScaledTouchSlop();
+            background = new View(activity) {
+                private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+                @Override protected void onDraw(Canvas canvas) {
+                    float width = getWidth(), height = getHeight();
+                    float left = width + dx + Fx.dp(8);
+                    float tileWidth = width - left;
+                    if (tileWidth < Fx.dp(6)) return;
+                    float armed = Fx.smooth(-dx / width, 0.30f, 0.38f);
+                    paint.setStyle(Paint.Style.FILL);
+                    paint.setColor(Fx.mix(pal.dark ? 0xFF33120F : 0xFFF1C9C6, pal.dark ? 0xFFB3261E : 0xFFC62828, armed));
+                    float radius = Math.min(Fx.dp(28), Math.min(tileWidth, height) / 2f);
+                    canvas.drawRoundRect(left, 0, width, height, radius, radius, paint);
+                    float fade = Fx.clamp((tileWidth - Fx.dp(48)) / Fx.dp(40), 0f, 1f);
+                    if (fade > 0f) {
+                        paint.setColor(Fx.alpha(Fx.mix(pal.dark ? 0xFFFFFFFF : 0xFF7A1C16, 0xFFFFFFFF, armed), fade));
+                        paint.setTypeface(Fx.semibold); paint.setTextSize(Fx.dp(17f)); paint.setTextAlign(Paint.Align.CENTER);
+                        canvas.drawText("Delete", left + tileWidth / 2f, height / 2f + Fx.dp(6f), paint);
+                    }
+                }
+            };
+            background.setAlpha(0f);
+            addView(background, new LayoutParams(-1, -1));
+            addView(card, new LayoutParams(-1, -2));
+        }
+
+        @Override protected void onMeasure(int widthSpec, int heightSpec) {
+            super.onMeasure(widthSpec, heightSpec);
+            background.measure(MeasureSpec.makeMeasureSpec(getMeasuredWidth(), MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(card.getMeasuredHeight(), MeasureSpec.EXACTLY));
+        }
+
+        @Override public boolean onInterceptTouchEvent(MotionEvent event) {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downX = event.getX(); downY = event.getY(); dragging = false; dx = 0f; break;
+                case MotionEvent.ACTION_MOVE: {
+                    float moveX = event.getX() - downX, moveY = event.getY() - downY;
+                    if (!dragging && Math.abs(moveX) > slop && Math.abs(moveX) > Math.abs(moveY) * 1.6f && moveX < 0f) {
+                        dragging = true; card.setPressed(false);
+                        if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+                        velocity = VelocityTracker.obtain();
+                        return true;
+                    }
+                    break;
+                }
+                default: break;
+            }
+            return dragging;
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent event) {
+            if (!dragging) return false;
+            if (velocity != null) velocity.addMovement(event);
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_MOVE:
+                    dx = Math.min(0f, event.getX() - downX);
+                    card.setTranslationX(dx); background.setAlpha(1f); background.invalidate();
+                    return true;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL: {
+                    float speedX = 0f;
+                    if (velocity != null) { velocity.computeCurrentVelocity(1000); speedX = velocity.getXVelocity(); velocity.recycle(); velocity = null; }
+                    boolean delete = event.getActionMasked() == MotionEvent.ACTION_UP
+                            && (dx < -getWidth() * 0.38f || speedX < -1800f);
+                    dragging = false;
+                    if (delete) {
+                        card.animate().translationX(-getWidth()).alpha(0f).setDuration(220).setInterpolator(Fx.STANDARD)
+                                .withEndAction(() -> moveNoteToTrashFromSwipe(noteId)).start();
+                    } else {
+                        Fx.animate(dx, 0f, 420, Fx.SPRING, value -> {
+                            dx = value; card.setTranslationX(value); background.invalidate();
+                            if (value > -2f) background.setAlpha(0f);
+                        }, null);
+                    }
+                    return true;
+                }
+                default: return true;
+            }
+        }
     }
 
     private void confirmDelete(NoteRow row) {
@@ -515,7 +572,7 @@ final class VaultScreen extends FrameLayout {
     private static void wipe(char[] chars){if(chars!=null)java.util.Arrays.fill(chars,'\0');}
 
     private String messageFor(VaultAuthController.Status status){
-        switch(status){case INCORRECT_PASSWORD:case AUTHENTICATION_FAILED:return "That password did not unlock the Vault.";case NOT_INITIALIZED:return "The Vault is not set up yet.";case ALREADY_INITIALIZED:return "The Vault has already been initialized.";case BIOMETRIC_CANCELLED:return "Biometric authentication was cancelled. You can use your password.";case BIOMETRIC_LOCKED_OUT:return "Biometrics are temporarily locked. Use your Vault password.";case BIOMETRIC_KEY_INVALIDATED:return "Biometric access needs to be set up again. Your password still works.";case BIOMETRIC_UNAVAILABLE:return "Biometric unlock is unavailable. Use your Vault password.";case HEADER_CORRUPT:return "Vault data could not be read.";case RESET_INCOMPLETE:return "Vault reset is incomplete. Vault access is blocked; finish the reset to continue.";case STORAGE_FAILURE:return "Vault storage is unavailable. Your changes were not reported as saved.";case INVALID_INPUT:return "Check the entered values and try again.";case UNSUPPORTED_VERSION:return "This Vault format is not supported by this app version.";default:return "Vault authentication could not be completed.";}
+        switch(status){case INCORRECT_PASSWORD:case AUTHENTICATION_FAILED:return "That password did not unlock the Vault.";case NOT_INITIALIZED:return "The Vault is not set up yet.";case ALREADY_INITIALIZED:return "The Vault has already been initialized.";case BIOMETRIC_CANCELLED:return "Biometric authentication was cancelled. You can use your password.";case BIOMETRIC_LOCKED_OUT:return "Biometrics are temporarily locked. Use your Vault password.";case BIOMETRIC_KEY_INVALIDATED:return "Biometric access needs to be set up again. Your password still works.";case BIOMETRIC_UNAVAILABLE:return "Biometric unlock is unavailable. Use your Vault password.";case HEADER_CORRUPT:return "Vault data could not be read.";case STORAGE_FAILURE:case RESET_INCOMPLETE:return "Vault storage is unavailable. Your changes were not reported as saved.";case INVALID_INPUT:return "Check the entered values and try again.";case UNSUPPORTED_VERSION:return "This Vault format is not supported by this app version.";default:return "Vault authentication could not be completed.";}
     }
 
     private String messageFor(Exception error){if(error instanceof VaultStorageException){switch(((VaultStorageException)error).kind()){case NOT_INITIALIZED:return "The Vault is not initialized.";case LOCKED:return "The Vault is locked.";case NOTE_NOT_FOUND:return "This Vault note is no longer available.";case RECORD_CORRUPT:case HEADER_CORRUPT:return "Vault data is damaged or could not be authenticated.";case UNSUPPORTED_VERSION:return "This Vault format is not supported.";default:return "Vault storage could not complete this action.";}}return "Vault storage could not complete this action.";}

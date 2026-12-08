@@ -380,67 +380,18 @@ public final class VaultAuthController implements AutoCloseable {
         return request;
     }
 
-    /**
-     * Permanently resets the app's one Vault after password reauthentication and explicit caller
-     * confirmation. A pending marker means an earlier, authenticated reset already crossed its
-     * durable commit point; retries continue that reset and need confirmation, but no longer have
-     * a usable header against which to verify the password.
-     */
-    public Request reset(char[] password, boolean explicitlyConfirmed, Callback<Void> callback) {
+    /** Permanently resets the app's one Vault after explicit caller confirmation. */
+    public Request reset(boolean explicitlyConfirmed, Callback<Void> callback) {
         RequestImpl request = begin(callback);
         if (!explicitlyConfirmed) { request.finish(Result.failure(Status.INVALID_INPUT)); return request; }
-        char[] copy = null;
-        if (password != null) {
-            if (password.length == 0 || password.length > VaultCrypto.MAX_PASSWORD_CHARS) {
-                request.finish(Result.failure(Status.INVALID_INPUT)); return request;
-            }
-            copy = password.clone();
-            request.registerSecret(copy);
-        }
-        final char[] passwordCopy = copy;
         execute(request, () -> {
-            VaultKey verified = null;
-            VaultRepository repository = null;
-            boolean ownsRepository = false;
-            boolean resetFilesInvoked = false;
             try {
-                // Recheck inside the serialized worker. Only a durable marker written after
-                // successful password authentication permits an authentication-free continuation.
-                if (!isResetPending()) {
-                    if (passwordCopy == null) { request.finish(Result.failure(Status.INVALID_INPUT)); return; }
-                    VaultSession active = VaultSession.activeSession();
-                    if (active == null) {
-                        repository = repositoryOpener.open(vaultDirectory());
-                        ownsRepository = true;
-                    } else repository = active.repository();
-                    Header header = repository.loadHeader();
-                    verified = VaultCrypto.unlockWithPassword(header, passwordCopy);
-                    if (active != null && !active.matchesKey(verified)) {
-                        request.finish(Result.failure(Status.INCORRECT_PASSWORD)); return;
-                    }
-                }
-                if (!request.canContinue()) return;
-                if (ownsRepository && repository != null) {
-                    repository.close();
-                    repository = null;
-                    ownsRepository = false;
-                }
                 if (!request.markIrreversible()) return;
                 VaultSession session = VaultSession.activeSession();
                 if (session != null) session.lock();
-                resetFilesInvoked = true;
                 resetFiles.reset(noBackupDirectory, aliasCleaner);
                 request.finish(Result.success(null));
-            } catch (Throwable e) {
-                if (isResetPending()) request.finish(Result.failure(Status.RESET_INCOMPLETE));
-                else if (resetFilesInvoked && !Files.exists(vaultDirectory().toPath(), LinkOption.NOFOLLOW_LINKS)) {
-                    request.finish(Result.success(null));
-                } else request.finish(Result.failure(mapFailure(e, true)));
-            } finally {
-                if (ownsRepository && repository != null) repository.close();
-                if (verified != null) verified.close();
-                wipe(passwordCopy);
-            }
+            } catch (Throwable e) { request.finish(Result.failure(Status.RESET_INCOMPLETE)); }
         });
         return request;
     }
@@ -526,12 +477,9 @@ public final class VaultAuthController implements AutoCloseable {
         } finally { cleanup.close(); }
     }
 
-    /** Read-only indicator used to offer a retry after an authenticated reset was interrupted. */
-    public boolean hasPendingReset() {
+    private boolean isResetPending() {
         return resetFiles.isPending(noBackupDirectory);
     }
-
-    private boolean isResetPending() { return hasPendingReset(); }
 
     private File vaultDirectory() { return new File(noBackupDirectory, "vault"); }
 
@@ -723,8 +671,6 @@ public final class VaultAuthController implements AutoCloseable {
                 if (child.getName().startsWith(RESET_PREFIX)) deleteTree(child.toPath());
             }
             if (Files.exists(vault, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Vault path remains after reset");
-            // Make removal of the Vault directory durable before deleting its biometric keys.
-            syncDirectory(parentPath);
             aliases.deleteVaultAliases();
             Files.delete(marker);
             syncDirectory(parentPath);
