@@ -481,24 +481,41 @@ final class VaultScreen extends FrameLayout {
                     return true;
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL: {
+                    boolean click = event.getActionMasked() == MotionEvent.ACTION_UP
+                            && Math.abs(event.getX() - downX) <= slop
+                            && Math.abs(event.getY() - downY) <= slop;
                     float speedX = 0f;
                     if (velocity != null) { velocity.computeCurrentVelocity(1000); speedX = velocity.getXVelocity(); velocity.recycle(); velocity = null; }
                     boolean delete = event.getActionMasked() == MotionEvent.ACTION_UP
                             && (dx < -getWidth() * 0.38f || speedX < -1800f);
                     dragging = false;
                     if (delete) {
-                        card.animate().translationX(-getWidth()).alpha(0f).setDuration(220).setInterpolator(Fx.STANDARD)
-                                .withEndAction(() -> moveNoteToTrashFromSwipe(noteId)).start();
+                // The gesture must not hide/remove the row before encrypted trash commits.
+                // ViewPropertyAnimator end actions can be skipped when an animation is cancelled,
+                // which previously made a swipe look successful without calling the repository.
+                card.animate().cancel();
+                card.setTranslationX(0f);
+                card.setAlpha(1f);
+                dx = 0f;
+                background.setAlpha(0f);
+                background.invalidate();
+                moveNoteToTrashFromSwipe(noteId);
                     } else {
                         Fx.animate(dx, 0f, 420, Fx.SPRING, value -> {
                             dx = value; card.setTranslationX(value); background.invalidate();
                             if (value > -2f) background.setAlpha(0f);
                         }, null);
+                        if (click) performClick();
                     }
                     return true;
                 }
                 default: return true;
             }
+        }
+
+        @Override public boolean performClick() {
+            super.performClick();
+            return true;
         }
     }
 
