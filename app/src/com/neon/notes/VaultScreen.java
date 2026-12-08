@@ -141,10 +141,12 @@ final class VaultScreen extends FrameLayout {
         if (first.length < 1 || first.length > VaultCrypto.MAX_PASSWORD_CHARS) { setStatus("Enter a password from 1 to " + VaultCrypto.MAX_PASSWORD_CHARS + " characters."); wipe(first); wipe(second); return; }
         if (!java.util.Arrays.equals(first, second)) { setStatus("The passwords do not match."); wipe(first); wipe(second); return; }
         status.setText("Creating encrypted Vault…");
+        final long lifecycleTicket = app.vaultLifecycleGate.beginAuthentication();
+        if (lifecycleTicket == VaultLifecycleGate.NO_TICKET) { wipe(first); wipe(second); setStatus("The Vault is locking. Try again when the app is active."); return; }
         auth.setup(first, second, result -> {
             wipe(first); wipe(second);
-            if (disposed) { if (result.isSuccess()) result.value().lock(); return; }
-            if (result.isSuccess()) authenticated(result.value());
+            if (disposed || !app.vaultLifecycleGate.accepts(lifecycleTicket)) { if (result.isSuccess()) result.value().lock(); return; }
+            if (result.isSuccess()) authenticated(result.value(), lifecycleTicket);
             else { setStatus(messageFor(result.status())); }
         });
         wipe(first); wipe(second);
@@ -181,10 +183,12 @@ final class VaultScreen extends FrameLayout {
         char[] copy = password.getText().toString().toCharArray();
         if (copy.length == 0 || copy.length > VaultCrypto.MAX_PASSWORD_CHARS) { wipe(copy); setStatus("Enter your Vault password."); return; }
         status.setText("Unlocking…");
+        final long lifecycleTicket = app.vaultLifecycleGate.beginAuthentication();
+        if (lifecycleTicket == VaultLifecycleGate.NO_TICKET) { wipe(copy); setStatus("The Vault is locking. Try again when the app is active."); return; }
         auth.unlockWithPassword(copy, result -> {
             wipe(copy);
-            if (disposed) { if (result.isSuccess()) result.value().lock(); return; }
-            if (result.isSuccess()) authenticated(result.value());
+            if (disposed || !app.vaultLifecycleGate.accepts(lifecycleTicket)) { if (result.isSuccess()) result.value().lock(); return; }
+            if (result.isSuccess()) authenticated(result.value(), lifecycleTicket);
             else setStatus(messageFor(result.status()));
         });
         wipe(copy);
@@ -193,9 +197,11 @@ final class VaultScreen extends FrameLayout {
     private void unlockBiometric() {
         if (bioAvailability != VaultBiometric.Availability.AVAILABLE || header == null) return;
         status.setText("Waiting for biometric authentication…");
+        final long lifecycleTicket = app.vaultLifecycleGate.beginAuthentication();
+        if (lifecycleTicket == VaultLifecycleGate.NO_TICKET) { setStatus("The Vault is locking. Try again when the app is active."); return; }
         auth.unlockWithBiometrics(activity, "Unlock Vault", result -> {
-            if (disposed) { if (result.isSuccess()) result.value().lock(); return; }
-            if (result.isSuccess()) { authenticated(result.value()); return; }
+            if (disposed || !app.vaultLifecycleGate.accepts(lifecycleTicket)) { if (result.isSuccess()) result.value().lock(); return; }
+            if (result.isSuccess()) { authenticated(result.value(), lifecycleTicket); return; }
             setStatus(messageFor(result.status()));
             if (result.status() == VaultAuthController.Status.BIOMETRIC_KEY_INVALIDATED
                     || result.status() == VaultAuthController.Status.BIOMETRIC_UNAVAILABLE
@@ -206,9 +212,15 @@ final class VaultScreen extends FrameLayout {
         });
     }
 
-    private void authenticated(VaultSession session) {
+    private void authenticated(VaultSession session, long lifecycleTicket) {
+        if (session == null || !app.vaultLifecycleGate.accepts(lifecycleTicket)) {
+            if (session != null) session.lock();
+            return;
+        }
         app.vaultSession = session; clearPasswordFields(); page = Page.HOME;
         renderHome(); refreshNotes(); loadHeaderForSession();
+        if (app.consumeVaultLifecycleSaveFailure()) Toast.makeText(activity,
+                "The last background save did not finish. Your most recent saved version remains available.", Toast.LENGTH_LONG).show();
     }
 
     private void renderHome() {
@@ -397,6 +409,10 @@ final class VaultScreen extends FrameLayout {
     void destroy() {
         disposed = true;
         loaded.clear();
+        clearPasswordFields();
+        password = null; confirmation = null; search = null; bioButton = null; status = null;
+        header = null;
+        body.removeAllViews();
         if (auth != null) auth.close();
         io.shutdown();
         main.removeCallbacksAndMessages(null);

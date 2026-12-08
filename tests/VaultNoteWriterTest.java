@@ -52,9 +52,19 @@ public final class VaultNoteWriterTest {
 
         AtomicBoolean flushOk = new AtomicBoolean(false);
         CountDownLatch flush = new CountDownLatch(1);
-        writer.flush((ok, error) -> { flushOk.set(ok); flush.countDown(); });
+        VaultSession session = VaultSession.adopt(repository, fresh.key);
+        java.util.List<String> lockOrder = new java.util.concurrent.CopyOnWriteArrayList<>();
+        writer.flush((ok, error) -> {
+            flushOk.set(ok);
+            lockOrder.add("flush");
+            session.lock();
+            lockOrder.add("lock");
+            flush.countDown();
+        });
         check(flush.await(15, TimeUnit.SECONDS) && flushOk.get(), "flush waits for queued repository writes");
-        writer.close(); repository.close(); fresh.key.close();
+        check(lockOrder.equals(java.util.Arrays.asList("flush", "lock")), "session lock happens only after flush completion");
+        check(!session.isUnlocked() && fresh.key.isClosed(), "post-flush session lock closes its owned Vault Key");
+        writer.close(); repository.close();
         deleteTree(root);
         System.out.println("VaultNoteWriterTest: " + passed + " passed, " + failed + " failed");
         if (failed != 0) throw new AssertionError("VaultNoteWriterTest failed");

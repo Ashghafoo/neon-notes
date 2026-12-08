@@ -1,7 +1,10 @@
 package com.neon.notes;
 
 import android.app.Activity;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.graphics.RectF;
 import android.net.Uri;
 import android.os.Bundle;
@@ -12,6 +15,7 @@ import android.window.OnBackAnimationCallback;
 import android.window.OnBackInvokedDispatcher;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import com.neon.notes.core.Model;
@@ -39,6 +43,9 @@ public class MainActivity extends Activity implements HomeScreen.Host, EditorScr
     private VaultAuthController vaultAuth;
     private VaultNoteWriter vaultWriter;
     private boolean vaultClosePending;
+    private View vaultLifecycleCover;
+    private long vaultLifecycleLockTicket = VaultLifecycleGate.NO_TICKET;
+    private boolean screenOffReceiverRegistered;
     private boolean unlocked;
     private Model.Note pendingExport;
     private int pendingFormat;
@@ -52,10 +59,16 @@ public class MainActivity extends Activity implements HomeScreen.Host, EditorScr
     private float revealT = 1f, rl, rt, rr, rb, rrad;
     private float cornerFrom;
     private android.animation.ValueAnimator revealAnim;
+    private final BroadcastReceiver screenOffReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (intent != null && Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) beginVaultLifecycleLock();
+        }
+    };
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         app = NeonApp.of(this);
+        registerScreenOffReceiver();
         pal = Palette.make(this, app.prefs);
         Compat.edgeToEdge(this, !pal.dark);
         stage = new FrameLayout(this);
@@ -69,10 +82,12 @@ public class MainActivity extends Activity implements HomeScreen.Host, EditorScr
             home.mode = b.getInt("mode", HomeScreen.ALL) == HomeScreen.TRASH ? HomeScreen.TRASH : HomeScreen.ALL;
             String id = b.getString("noteId");
             Model.Note n = id == null ? null : app.store.byId(id);
-            if (b.getBoolean("vaultOpen")) openVault();
+            boolean savedVaultOpen = b.getBoolean("vaultOpen");
+            boolean lifecycleLockPending = app.vaultLifecycleGate.isLockPending();
+            if (savedVaultOpen) { if (!lifecycleLockPending) openVault(); }
             else if (b.getBoolean("settings")) showSettings(false);
             else if (n != null && !n.locked && n.trashedAt == 0) openEditor(n, null, false, false);
-            if (b.getBoolean("vaultOpen") && app.retainedVaultDraft != null) {
+            if (savedVaultOpen && !lifecycleLockPending && app.retainedVaultDraft != null) {
                 NeonApp.VaultDraft draft = app.retainedVaultDraft;
                 openVaultEditor(draft.note, draft.recordId, draft.fresh, draft.writer);
             }
@@ -100,7 +115,17 @@ public class MainActivity extends Activity implements HomeScreen.Host, EditorScr
         }
     }
 
-    @Override protected void onResume() { super.onResume(); home.onShown(); updateBackCallback(); }
+    @Override protected void onResume() {
+        super.onResume();
+        app.vaultLifecycleGate.onForeground();
+        app.setCurrentMainActivity(this);
+        home.onShown();
+        if (app.vaultLifecycleGate.isLockPending()) {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            showVaultLifecycleCover();
+        }
+        updateBackCallback();
+    }
 
     // ------------------------------------------------------------------ predictive back (API 33+)
     private boolean backHasWork() {
@@ -173,6 +198,7 @@ public class MainActivity extends Activity implements HomeScreen.Host, EditorScr
     @Override protected void onStop() {
         super.onStop();
         saveAll();
+        if (!isChangingConfigurations()) beginVaultLifecycleLock();
         // locked content must not stay open once the app leaves the screen
         unlocked = false;
         if (editor != null && !editor.isVaultEditor() && editor.note.locked) closeEditorNow();
@@ -181,13 +207,16 @@ public class MainActivity extends Activity implements HomeScreen.Host, EditorScr
 
     @Override protected void onDestroy() {
         super.onDestroy(); home.onHidden();
+        app.clearCurrentMainActivity(this);
+        unregisterScreenOffReceiver();
         if (vaultScreen != null) vaultScreen.destroy();
         if (vaultAuth != null) vaultAuth.close();
         if (vaultWriter != null && (app.retainedVaultDraft == null || app.retainedVaultDraft.writer != vaultWriter)) vaultWriter.close();
     }
 
     private void saveAll() {
-        if (editor != null) editor.saveNow();
+        // Once the lifecycle lock owns the Vault writer, do not enqueue later snapshots behind its flush barrier.
+        if (editor != null && (!editor.isVaultEditor() || !app.vaultLifecycleGate.isLockPending())) editor.saveNow();
         if (home.pane() != null) home.pane().saveNow();
         app.store.flush();
     }
@@ -202,6 +231,7 @@ public class MainActivity extends Activity implements HomeScreen.Host, EditorScr
     @Override public EditorScreen.Host editorHost() { return this; }
     @Override public void openVault() {
         if (vaultScreen != null || editor != null || settings != null) return;
+        if (app.vaultLifecycleGate.isLockPending()) { showVaultLifecycleCover(); return; }
         vaultAuth = new VaultAuthController(this);
         vaultScreen = new VaultScreen(this, app, pal, vaultAuth, this);
         stage.addView(vaultScreen, new FrameLayout.LayoutParams(-1, -1));
@@ -245,6 +275,138 @@ public class MainActivity extends Activity implements HomeScreen.Host, EditorScr
         if (session != null) session.lock();
         if (vaultScreen != null) vaultScreen.lockAfterSave();
         home.refreshNav();
+    }
+
+    private void registerScreenOffReceiver() {
+        if (screenOffReceiverRegistered) return;
+        IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(screenOffReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(screenOffReceiver, filter);
+        screenOffReceiverRegistered = true;
+    }
+
+    private void unregisterScreenOffReceiver() {
+        if (!screenOffReceiverRegistered) return;
+        try { unregisterReceiver(screenOffReceiver); } catch (IllegalArgumentException ignored) { }
+        screenOffReceiverRegistered = false;
+    }
+
+    /** Locks after the Vault writer has drained, while a secure cover prevents interim display. */
+    private void beginVaultLifecycleLock() {
+        boolean hasVaultState = vaultScreen != null || (editor != null && editor.isVaultEditor())
+                || app.vaultSession != null;
+        if (!hasVaultState) return;
+        long ticket = app.vaultLifecycleGate.requestLock();
+        if (ticket == VaultLifecycleGate.NO_TICKET) { showVaultLifecycleCover(); return; }
+        vaultLifecycleLockTicket = ticket;
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        showVaultLifecycleCover();
+
+        EditorScreen vaultEditor = editor != null && editor.isVaultEditor() ? editor : null;
+        try {
+            if (vaultEditor != null) {
+                vaultEditor.saveNow(saved -> finishVaultLifecycleLock(ticket, saved));
+            } else if (vaultWriter != null) {
+                vaultWriter.flush((saved, error) -> runOnUiThread(() -> finishVaultLifecycleLock(ticket, saved)));
+            } else {
+                finishVaultLifecycleLock(ticket, true);
+            }
+        } catch (RuntimeException e) {
+            finishVaultLifecycleLock(ticket, false);
+        }
+    }
+
+    private void showVaultLifecycleCover() {
+        if (stage == null || vaultLifecycleCover != null) return;
+        FrameLayout cover = new FrameLayout(this);
+        cover.setBackgroundColor(pal.bg);
+        cover.setClickable(true);
+        cover.setFocusable(true);
+        TextView message = Widgets.text(this, "Locking Vault…", 16, pal.text, Fx.semibold);
+        message.setGravity(android.view.Gravity.CENTER);
+        cover.addView(message, new FrameLayout.LayoutParams(-1, -1));
+        stage.addView(cover, new FrameLayout.LayoutParams(-1, -1));
+        vaultLifecycleCover = cover;
+    }
+
+    private void finishVaultLifecycleLock(long ticket, boolean saved) {
+        if (!saved) app.vaultLifecycleSaveFailed = true;
+        clearVaultLifecycleUi();
+        VaultSession session = app.vaultSession;
+        app.vaultSession = null;
+        if (session != null) session.lock();
+
+        app.vaultLifecycleGate.completeLock(ticket);
+        if (vaultLifecycleLockTicket == ticket) vaultLifecycleLockTicket = VaultLifecycleGate.NO_TICKET;
+        clearVaultLifecycleCover();
+        app.notifyVaultLifecycleLockCompleted();
+    }
+
+    /** Drops all decrypted views and transient editor models after their queued save has finished. */
+    private void clearVaultLifecycleUi() {
+        EditorScreen vaultEditor = editor != null && editor.isVaultEditor() ? editor : null;
+        if (vaultEditor != null) {
+            editor = null;
+            vaultClosePending = false;
+            vaultEditor.release();
+            stage.removeView(vaultEditor);
+            clearVaultNote(vaultEditor.note);
+        }
+
+        NeonApp.VaultDraft draft = app.retainedVaultDraft;
+        app.retainedVaultDraft = null;
+        if (draft != null) clearVaultNote(draft.note);
+
+        VaultNoteWriter writer = vaultWriter;
+        vaultWriter = null;
+        if (writer != null) writer.close();
+
+        VaultScreen screen = vaultScreen;
+        vaultScreen = null;
+        if (screen != null) { screen.destroy(); stage.removeView(screen); }
+        VaultAuthController auth = vaultAuth;
+        vaultAuth = null;
+        if (auth != null) auth.close();
+    }
+
+    private void clearVaultLifecycleCover() {
+        View cover = vaultLifecycleCover;
+        vaultLifecycleCover = null;
+        if (cover != null && stage != null) stage.removeView(cover);
+        if (vaultScreen == null && (editor == null || !editor.isVaultEditor())) {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        }
+    }
+
+    private void onVaultLifecycleLockCompleted() {
+        if (isFinishing() || app.vaultLifecycleGate.isLockPending()) return;
+        clearVaultLifecycleUi();
+        clearVaultLifecycleCover();
+        home.refreshNav();
+    }
+
+    private static void clearVaultNote(Model.Note note) {
+        if (note == null) return;
+        note.name = null;
+        for (Model.Page page : note.pages) {
+            page.text = null;
+            page.runs.clear();
+            for (Model.Stroke stroke : page.strokes) {
+                if (stroke.pts != null) java.util.Arrays.fill(stroke.pts, 0f);
+            }
+            page.strokes.clear();
+            for (Model.MathResult result : page.results) {
+                result.expr = null;
+                result.text = null;
+                result.strokeIds.clear();
+            }
+            page.results.clear();
+        }
+        note.pages.clear();
+    }
+
+    void onVaultLifecycleLockCompletedFromApplication() {
+        onVaultLifecycleLockCompleted();
     }
 
     @Override public void closeVaultScreen() {
