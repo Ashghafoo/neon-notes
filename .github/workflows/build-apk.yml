@@ -48,22 +48,22 @@ jobs:
           echo "$NEON_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/neon-release.jks"
           echo "NEON_KEYSTORE_FILE=$RUNNER_TEMP/neon-release.jks" >> "$GITHUB_ENV"
 
-      - name: Build Debug APK
+      - name: Build Release APK
         working-directory: ${{ steps.root.outputs.dir }}
         env:
           NEON_KEYSTORE_PASSWORD: ${{ secrets.NEON_KEYSTORE_PASSWORD }}
           NEON_KEY_ALIAS: ${{ secrets.NEON_KEY_ALIAS }}
           NEON_KEY_PASSWORD: ${{ secrets.NEON_KEY_PASSWORD }}
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: gradle assembleRelease --no-daemon --stacktrace
 
       - name: Show signing fingerprint (must be identical on every build)
         working-directory: ${{ steps.root.outputs.dir }}
         run: |
           APKSIGNER="$(ls -d $ANDROID_HOME/build-tools/*/apksigner | sort -V | tail -n1)"
-          "$APKSIGNER" verify --print-certs app/build/outputs/apk/debug/*.apk | grep -i "SHA-256"
+          "$APKSIGNER" verify --print-certs app/build/outputs/apk/release/*.apk | grep -i "SHA-256"
 
       - name: Upload neon Notes APK
         uses: actions/upload-artifact@v4
         with:
-          name: neon-notes-debug-apk
-          path: ${{ steps.root.outputs.dir }}/app/build/outputs/apk/debug/*.apk
+          name: neon-notes-apk
+          path: ${{ steps.root.outputs.dir }}/app/build/outputs/apk/release/*.apk
