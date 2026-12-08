@@ -45,7 +45,7 @@ final class VaultScreen extends FrameLayout {
         void lockVaultSession();
     }
 
-    private enum Page { LOADING, SETUP, UNLOCK, HOME, TRASH }
+    private enum Page { LOADING, SETUP, UNLOCK, HOME, TRASH, RESET_PENDING }
     private final Activity activity;
     private final NeonApp app;
     private final Palette pal;
@@ -96,6 +96,14 @@ final class VaultScreen extends FrameLayout {
             page = Page.HOME; renderHome(); refreshNotes(); return;
         }
         io.execute(() -> {
+            boolean resetPending = auth.hasPendingReset();
+            if (resetPending) {
+                main.post(() -> {
+                    if (isFinishing()) return;
+                    header = null; page = Page.RESET_PENDING; showPendingReset();
+                });
+                return;
+            }
             Header found = null; VaultStorageException failure = null;
             try (VaultRepository repository = VaultRepository.open(activity)) { found = repository.loadHeader(); }
             catch (VaultStorageException e) { failure = e; }
@@ -133,6 +141,35 @@ final class VaultScreen extends FrameLayout {
         TextView create = action("Create Vault", true); LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(-1, Fx.dpi(52)); cl.topMargin = Fx.dpi(18); body.addView(create, cl);
         create.setOnClickListener(v -> createVault());
         addSecondary("Cancel", () -> host.closeVaultScreen());
+    }
+
+    private void showPendingReset() {
+        body.removeAllViews(); password = null; confirmation = null;
+        addHeading("Finish Vault reset", "An authenticated reset was interrupted. The Vault stays unavailable until its encrypted files and biometric keys are removed.");
+        TextView warning = text("Continuing will permanently remove the remaining Vault data. Password recovery is not available.", 13, pal.danger, Fx.medium);
+        body.addView(warning);
+        status = text("", 13, pal.danger, Fx.medium); LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(-1, -2); sl.topMargin = Fx.dpi(10); body.addView(status, sl);
+        TextView finish = action("Finish Vault reset", true); LinearLayout.LayoutParams fl = new LinearLayout.LayoutParams(-1, Fx.dpi(52)); fl.topMargin = Fx.dpi(16); body.addView(finish, fl);
+        finish.setOnClickListener(v -> confirmPendingReset());
+        addSecondary("Cancel", () -> host.closeVaultScreen());
+    }
+
+    private void confirmPendingReset() {
+        new AlertDialog.Builder(activity).setTitle("Finish Vault reset?")
+                .setMessage("The password was checked before this reset began. This confirmation resumes removal of the remaining encrypted data and biometric aliases.")
+                .setNegativeButton("Cancel", (d, w) -> d.dismiss())
+                .setPositiveButton("Finish reset", (d, w) -> finishPendingReset()).show();
+    }
+
+    private void finishPendingReset() {
+        setStatus("Finishing Vault reset…");
+        auth.reset(null, true, result -> {
+            if (result.isSuccess()) {
+                header = null; page = Page.SETUP; showSetup();
+            } else {
+                setStatus(messageFor(result.status()));
+            }
+        });
     }
 
     private void createVault() {
@@ -278,6 +315,7 @@ final class VaultScreen extends FrameLayout {
                     .setPositiveButton("Continue",(d,w)->reauthPassword(enabled)).show();
             else reauthPassword(enabled);
         });
+        addSecurityAction("Reset Vault", this::confirmVaultReset);
     }
 
     private void addSecurityAction(String label,Runnable action){TextView t=action(label,false);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,Fx.dpi(42));lp.topMargin=Fx.dpi(5);securityPanel.addView(t,lp);t.setOnClickListener(v->action.run());}
@@ -324,6 +362,39 @@ final class VaultScreen extends FrameLayout {
             if(!java.util.Arrays.equals(b,c)){toast("The new passwords do not match.");wipe(a);wipe(b);wipe(c);return;}
             dialog.dismiss();auth.changePassword(a,b,c,VaultCrypto.DEFAULT_ITERATIONS,result->{toast(result.isSuccess()?"Vault password changed.":messageFor(result.status()));});wipe(a);wipe(b);wipe(c);
         }));dialog.show();
+    }
+
+    private void confirmVaultReset() {
+        new AlertDialog.Builder(activity).setTitle("Permanently reset the Vault?")
+                .setMessage("This removes every encrypted note, trashed note, the Vault header, and biometric access. The data cannot be recovered. Physical flash erasure is not guaranteed.")
+                .setNegativeButton("Cancel", (d, w) -> d.dismiss())
+                .setPositiveButton("Continue", (d, w) -> requestVaultResetPassword()).show();
+    }
+
+    private void requestVaultResetPassword() {
+        EditText field = passwordField("Current Vault password");
+        LinearLayout box = new LinearLayout(activity); box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(Fx.dpi(18), Fx.dpi(8), Fx.dpi(18), Fx.dpi(4)); box.addView(field, fieldLayout());
+        AlertDialog dialog = new AlertDialog.Builder(activity).setTitle("Verify password to reset")
+                .setMessage("Enter the current Vault password to authorize permanent deletion.")
+                .setView(box).setNegativeButton("Cancel", (d, w) -> d.dismiss())
+                .setPositiveButton("Reset Vault", null).create();
+        dialog.setOnShowListener(v -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button -> {
+            char[] secret = field.getText().toString().toCharArray();
+            if (secret.length == 0 || secret.length > VaultCrypto.MAX_PASSWORD_CHARS) {
+                wipe(secret); toast("Enter your Vault password."); return;
+            }
+            dialog.dismiss();
+            setStatus("Resetting Vault…");
+            auth.reset(secret, true, result -> {
+                wipe(secret);
+                if (result.isSuccess()) host.closeVaultScreen();
+                else toast(messageFor(result.status()));
+            });
+            wipe(secret);
+            field.setText("");
+        }));
+        dialog.show();
     }
 
     private void toast(String message){Toast.makeText(activity,message,Toast.LENGTH_LONG).show();}
@@ -444,7 +515,7 @@ final class VaultScreen extends FrameLayout {
     private static void wipe(char[] chars){if(chars!=null)java.util.Arrays.fill(chars,'\0');}
 
     private String messageFor(VaultAuthController.Status status){
-        switch(status){case INCORRECT_PASSWORD:case AUTHENTICATION_FAILED:return "That password did not unlock the Vault.";case NOT_INITIALIZED:return "The Vault is not set up yet.";case ALREADY_INITIALIZED:return "The Vault has already been initialized.";case BIOMETRIC_CANCELLED:return "Biometric authentication was cancelled. You can use your password.";case BIOMETRIC_LOCKED_OUT:return "Biometrics are temporarily locked. Use your Vault password.";case BIOMETRIC_KEY_INVALIDATED:return "Biometric access needs to be set up again. Your password still works.";case BIOMETRIC_UNAVAILABLE:return "Biometric unlock is unavailable. Use your Vault password.";case HEADER_CORRUPT:return "Vault data could not be read.";case STORAGE_FAILURE:case RESET_INCOMPLETE:return "Vault storage is unavailable. Your changes were not reported as saved.";case INVALID_INPUT:return "Check the entered values and try again.";case UNSUPPORTED_VERSION:return "This Vault format is not supported by this app version.";default:return "Vault authentication could not be completed.";}
+        switch(status){case INCORRECT_PASSWORD:case AUTHENTICATION_FAILED:return "That password did not unlock the Vault.";case NOT_INITIALIZED:return "The Vault is not set up yet.";case ALREADY_INITIALIZED:return "The Vault has already been initialized.";case BIOMETRIC_CANCELLED:return "Biometric authentication was cancelled. You can use your password.";case BIOMETRIC_LOCKED_OUT:return "Biometrics are temporarily locked. Use your Vault password.";case BIOMETRIC_KEY_INVALIDATED:return "Biometric access needs to be set up again. Your password still works.";case BIOMETRIC_UNAVAILABLE:return "Biometric unlock is unavailable. Use your Vault password.";case HEADER_CORRUPT:return "Vault data could not be read.";case RESET_INCOMPLETE:return "Vault reset is incomplete. Vault access is blocked; finish the reset to continue.";case STORAGE_FAILURE:return "Vault storage is unavailable. Your changes were not reported as saved.";case INVALID_INPUT:return "Check the entered values and try again.";case UNSUPPORTED_VERSION:return "This Vault format is not supported by this app version.";default:return "Vault authentication could not be completed.";}
     }
 
     private String messageFor(Exception error){if(error instanceof VaultStorageException){switch(((VaultStorageException)error).kind()){case NOT_INITIALIZED:return "The Vault is not initialized.";case LOCKED:return "The Vault is locked.";case NOTE_NOT_FOUND:return "This Vault note is no longer available.";case RECORD_CORRUPT:case HEADER_CORRUPT:return "Vault data is damaged or could not be authenticated.";case UNSUPPORTED_VERSION:return "This Vault format is not supported.";default:return "Vault storage could not complete this action.";}}return "Vault storage could not complete this action.";}

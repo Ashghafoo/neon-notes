@@ -190,14 +190,28 @@ public final class VaultAuthControllerTest {
         Fixture f = new Fixture(root, null, false, false);
         try {
             VaultSession session = awaitSession(cb -> f.controller.setup("reset me".toCharArray(), "reset me".toCharArray(), cb)).value();
-            session.repository().create(sampleNote("before-reset"));
-            check(awaitVoid(cb -> f.controller.reset(false, cb)).status() == VaultAuthController.Status.INVALID_INPUT,
-                    "reset requires explicit confirmation");
-            check(session.isUnlocked(), "unconfirmed reset leaves session untouched");
-            check(awaitVoid(cb -> f.controller.reset(true, cb)).isSuccess(), "confirmed reset succeeds");
+            String trashedId = session.repository().create(sampleNote("before-reset-trash"));
+            String activeId = session.repository().create(sampleNote("before-reset-active"));
+            session.repository().moveToTrash(trashedId);
+            check(awaitVoid(cb -> f.controller.reset("reset me".toCharArray(), false, cb)).status()
+                    == VaultAuthController.Status.INVALID_INPUT, "reset cancellation requires explicit confirmation");
+            check(session.isUnlocked() && Files.exists(root.resolve("vault/header.bin")),
+                    "cancelled reset leaves Vault and session untouched");
+            check(awaitVoid(cb -> f.controller.reset("wrong password".toCharArray(), true, cb)).status()
+                    == VaultAuthController.Status.INCORRECT_PASSWORD, "incorrect password cannot reset Vault");
+            check(session.isUnlocked() && session.repository().load(activeId) != null
+                    && session.repository().listTrashIds().contains(trashedId),
+                    "failed password check preserves active and trashed encrypted notes");
+            f.bio.passwordForUnlock = "reset me".toCharArray();
+            check(awaitVoid(cb -> f.controller.enrollBiometrics(null, "reset me".toCharArray(), "Enroll", cb)).isSuccess(),
+                    "reset fixture has an enrolled biometric alias");
+            check(awaitVoid(cb -> f.controller.reset("reset me".toCharArray(), true, cb)).isSuccess(),
+                    "correct password and explicit confirmation reset Vault");
             check(!session.isUnlocked() && !VaultSession.hasActiveSession(), "reset locks active session and closes its key");
             check(!Files.exists(root.resolve("vault")), "reset removes header, records, and trash directory");
             check(f.aliasDeletes.get() == 1, "reset requests biometric Keystore alias cleanup");
+            check(f.events.contains("reset-data-removed-before-alias-cleanup"),
+                    "persistent Vault data is removed before biometric aliases");
             check(awaitSession(cb -> f.controller.unlockWithPassword("reset me".toCharArray(), cb)).status()
                     == VaultAuthController.Status.NOT_INITIALIZED, "old password cannot reopen after reset");
             VaultSession fresh = awaitSession(cb -> f.controller.setup("fresh vault".toCharArray(), "fresh vault".toCharArray(), cb)).value();
@@ -205,21 +219,72 @@ public final class VaultAuthControllerTest {
             fresh.lock();
         } finally { f.close(); }
 
+        Fixture cancelled = new Fixture(root.resolve("cancelled"), null, false, false);
+        try {
+            VaultSession session = awaitSession(cb -> cancelled.controller.setup("cancel reset".toCharArray(), "cancel reset".toCharArray(), cb)).value();
+            CountDownLatch workerHeld = new CountDownLatch(1), releaseWorker = new CountDownLatch(1);
+            cancelled.worker.execute(() -> {
+                workerHeld.countDown();
+                try { releaseWorker.await(10, TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            });
+            check(workerHeld.await(10, TimeUnit.SECONDS), "reset cancellation fixture holds controller worker");
+            AtomicReference<VaultAuthController.Result<Void>> cancelledResult = new AtomicReference<>();
+            CountDownLatch cancelledDone = new CountDownLatch(1);
+            VaultAuthController.Request resetRequest = cancelled.controller.reset("cancel reset".toCharArray(), true, result -> {
+                cancelledResult.set(result); cancelledDone.countDown();
+            });
+            check(resetRequest.cancel(), "reset can be cancelled before password verification and commit");
+            releaseWorker.countDown();
+            check(cancelledDone.await(10, TimeUnit.SECONDS)
+                    && cancelledResult.get().status() == VaultAuthController.Status.CANCELLED,
+                    "cancelled reset returns a cancellation result");
+            check(session.isUnlocked() && Files.exists(cancelled.root.resolve("vault/header.bin"))
+                    && !cancelled.controller.hasPendingReset(), "cancelled request creates no reset state and preserves the session");
+        } finally { cancelled.close(); }
+
         Fixture partial = new Fixture(root.resolve("partial"), null, false, true);
         try {
             VaultSession session = awaitSession(cb -> partial.controller.setup("partial reset".toCharArray(), "partial reset".toCharArray(), cb)).value();
             String record = session.repository().create(sampleNote("partial"));
             check(record != null, "partial-reset fixture contains encrypted record");
+            session.lock();
+            check(awaitVoid(cb -> partial.controller.reset("wrong".toCharArray(), true, cb)).status()
+                    == VaultAuthController.Status.INCORRECT_PASSWORD,
+                    "reset also checks the current password when the Vault is already locked");
+            check(Files.exists(partial.root.resolve("vault/header.bin")), "locked-state password failure leaves Vault files intact");
             partial.failAliasDelete.set(true);
-            check(awaitVoid(cb -> partial.controller.reset(true, cb)).status() == VaultAuthController.Status.RESET_INCOMPLETE,
+            check(awaitVoid(cb -> partial.controller.reset("partial reset".toCharArray(), true, cb)).status() == VaultAuthController.Status.RESET_INCOMPLETE,
                     "Keystore cleanup failure reports reset incomplete");
             check(!Files.exists(partial.root.resolve("vault")), "failed reset leaves normal Vault path inaccessible");
+            check(partial.controller.hasPendingReset(), "partial reset leaves a durable pending marker");
             check(awaitSession(cb -> partial.controller.unlockWithPassword("partial reset".toCharArray(), cb)).status()
                     == VaultAuthController.Status.RESET_INCOMPLETE, "pending reset blocks reopening old Vault");
-            check(awaitVoid(cb -> partial.controller.reset(true, cb)).isSuccess(), "retry completes pending reset");
+            check(awaitVoid(cb -> partial.controller.reset(null, true, cb)).isSuccess(),
+                    "explicit retry completes previously authenticated reset without a deleted header");
             check(awaitSession(cb -> partial.controller.unlockWithPassword("partial reset".toCharArray(), cb)).status()
                     == VaultAuthController.Status.NOT_INITIALIZED, "completed retry leaves no old header");
+            check(awaitSession(cb -> partial.controller.setup("after partial reset".toCharArray(), "after partial reset".toCharArray(), cb)).value() != null,
+                    "Vault can be initialized after retried reset");
         } finally { partial.close(); }
+
+        Fixture interrupted = new Fixture(root.resolve("interrupted"), null, false, false);
+        try {
+            VaultSession session = awaitSession(cb -> interrupted.controller.setup("interrupted reset".toCharArray(), "interrupted reset".toCharArray(), cb)).value();
+            session.repository().create(sampleNote("interrupted"));
+            session.lock(); // Simulate the process stopping after the authenticated reset's directory rename.
+            Path quarantine = interrupted.root.resolve(".neon-vault-reset-interrupted");
+            Files.move(interrupted.root.resolve("vault"), quarantine, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            Files.createFile(interrupted.root.resolve(".neon-vault-reset.pending"));
+            check(interrupted.controller.hasPendingReset(), "interrupted reset state is detected after restart");
+            check(awaitVoid(cb -> interrupted.controller.reset(null, true, cb)).isSuccess(),
+                    "confirmed retry removes quarantined encrypted data and finishes interrupted reset");
+            check(!Files.exists(quarantine) && !interrupted.controller.hasPendingReset(),
+                    "retry clears quarantine and reset marker");
+            VaultSession fresh = awaitSession(cb -> interrupted.controller.setup("fresh after interruption".toCharArray(),
+                    "fresh after interruption".toCharArray(), cb)).value();
+            check(fresh != null, "fresh Vault initialization succeeds after interrupted reset recovery");
+            fresh.lock();
+        } finally { interrupted.close(); }
     }
 
     private static void enrollmentPersistenceFailure(Path root) throws Exception {
@@ -285,6 +350,8 @@ public final class VaultAuthControllerTest {
             VaultAuthController.AliasCleaner aliases = () -> {
                 aliasDeletes.incrementAndGet();
                 if (failAliasDelete.compareAndSet(true, false)) throw new GeneralSecurityException("injected alias cleanup failure");
+                if (Files.exists(root.resolve("vault"))) throw new IOException("Vault path still exists before alias cleanup");
+                events.add("reset-data-removed-before-alias-cleanup");
                 events.add("alias-cleanup");
             };
             controller = new VaultAuthController(root.toFile(), worker, Runnable::run, bio, storeOpener, repositoryOpener,
