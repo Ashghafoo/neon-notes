@@ -10,8 +10,8 @@ android {
         applicationId 'com.neon.notes'
         minSdk 26
         targetSdk 35
-        versionCode 7
-        versionName '1.0.0'
+        versionCode 8
+        versionName '1.1.0'
     }
 
     // Plain-Java project that keeps sources outside the default src/main layout.
@@ -24,9 +24,27 @@ android {
         }
     }
 
+    // One fixed signing key for every build, so a new APK installs over the old one and keeps its data.
+    // CI supplies it through environment variables (see .github/workflows/build-apk.yml).
+    def neonKeystore = System.getenv('NEON_KEYSTORE_FILE')
+    signingConfigs {
+        neon {
+            if (neonKeystore) {
+                storeFile file(neonKeystore)
+                storePassword System.getenv('NEON_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('NEON_KEY_ALIAS')
+                keyPassword System.getenv('NEON_KEY_PASSWORD')
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            if (neonKeystore) signingConfig signingConfigs.neon
+        }
         release {
             minifyEnabled false
+            if (neonKeystore) signingConfig signingConfigs.neon
         }
     }
 

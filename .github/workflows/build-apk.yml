@@ -37,9 +37,30 @@ jobs:
           F="$(find . -name settings.gradle -not -path '*/node_modules/*' | head -n1)"
           echo "dir=$(dirname "$F")" >> "$GITHUB_OUTPUT"
 
+      - name: Load the fixed Neon signing key
+        env:
+          NEON_KEYSTORE_BASE64: ${{ secrets.NEON_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$NEON_KEYSTORE_BASE64" ]; then
+            echo "::error::Missing the NEON_* signing secrets. Without them every build gets a random key and cannot update the installed app."
+            exit 1
+          fi
+          echo "$NEON_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/neon-release.jks"
+          echo "NEON_KEYSTORE_FILE=$RUNNER_TEMP/neon-release.jks" >> "$GITHUB_ENV"
+
       - name: Build Debug APK
         working-directory: ${{ steps.root.outputs.dir }}
+        env:
+          NEON_KEYSTORE_PASSWORD: ${{ secrets.NEON_KEYSTORE_PASSWORD }}
+          NEON_KEY_ALIAS: ${{ secrets.NEON_KEY_ALIAS }}
+          NEON_KEY_PASSWORD: ${{ secrets.NEON_KEY_PASSWORD }}
         run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Show signing fingerprint (must be identical on every build)
+        working-directory: ${{ steps.root.outputs.dir }}
+        run: |
+          APKSIGNER="$(ls -d $ANDROID_HOME/build-tools/*/apksigner | sort -V | tail -n1)"
+          "$APKSIGNER" verify --print-certs app/build/outputs/apk/debug/*.apk | grep -i "SHA-256"
 
       - name: Upload neon Notes APK
         uses: actions/upload-artifact@v4
